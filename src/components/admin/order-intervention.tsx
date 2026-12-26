@@ -8,6 +8,7 @@ import {
   overrideOrderStatus,
 } from "@/app/admin/orders/actions";
 import { movesFrom } from "@/components/admin/order-stage-select";
+import { cancelCashRefusal } from "@/lib/ops/cancel-cash";
 
 const TERMINAL = new Set(["delivered", "cancelled"]);
 
@@ -23,9 +24,12 @@ const MIN_REASON = 3;
 export function OrderIntervention({
   orderId,
   dbStatus,
+  cashRecorded = 0,
 }: Readonly<{
   orderId: string;
   dbStatus: string;
+  /** Cash already on record for this order, in rupees. */
+  cashRecorded?: number;
 }>) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +42,7 @@ export function OrderIntervention({
 
   const moveReasonOk = moveReason.trim().length >= MIN_REASON;
 
+  const cashRefusal = cancelCashRefusal(cashRecorded);
   const finished = TERMINAL.has(dbStatus);
   const stages = movesFrom(dbStatus);
 
@@ -110,7 +115,7 @@ export function OrderIntervention({
           )}
           Move
         </Button>
-        {confirmingCancel ? null : (
+        {confirmingCancel || cashRefusal ? null : (
           <Button
             size="sm"
             variant="outline"
@@ -122,6 +127,8 @@ export function OrderIntervention({
           </Button>
         )}
       </div>
+
+      {cashRefusal ? <p className="text-[13px] font-medium text-muted">{cashRefusal}</p> : null}
 
       {target ? (
         <div>

@@ -7,8 +7,10 @@ import '../../state/prefs.dart';
 import '../../state/providers.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/async_view.dart';
+import '../../widgets/fit.dart';
+import 'ring_setup.dart';
 
-/// Language, theme, version and updates, sign out.
+/// Theme, urgent alerts, version and updates, sign out.
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
@@ -42,7 +44,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final theme = ref.watch(themeModeProvider);
     return Scaffold(
       backgroundColor: c.bg,
-      appBar: AppBar(title: Text('Settings')),
+      appBar: AppBar(title: OneLine('Settings')),
       body: ListView(
         children: [
           GroupLabel('Theme'),
@@ -57,6 +59,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ],
             ),
           ),
+          GroupLabel('New orders and urgent alerts'),
+          const RingSetupSection(),
           GroupLabel('App'),
           ListTile(
             leading: Icon(Icons.info_outline, color: c.ink),

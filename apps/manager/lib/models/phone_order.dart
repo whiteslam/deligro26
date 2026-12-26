@@ -22,6 +22,7 @@ class BillRules {
     required this.freeDeliveryThreshold,
     required this.minOrder,
     required this.acceptingOrders,
+    this.deliveryRadiusKm = 0,
   });
   final int deliveryFee;
   final double taxRate;
@@ -29,12 +30,18 @@ class BillRules {
   final int minOrder;
   final bool acceptingOrders;
 
+  /// Around Bemetara; 0 is no limit. Drawn on the map; the server decides.
+  final double deliveryRadiusKm;
+
+  bool belowMinimum(int subtotal) => minOrder > 0 && subtotal < minOrder;
+
   factory BillRules.fromJson(Map<String, dynamic> j) => BillRules(
     deliveryFee: jInt(j['deliveryFee']),
     taxRate: jDouble(j['taxRate']),
     freeDeliveryThreshold: jInt(j['freeDeliveryThreshold']),
     minOrder: jInt(j['minOrder']),
     acceptingOrders: j['acceptingOrders'] != false,
+    deliveryRadiusKm: jDouble(j['deliveryRadiusKm']),
   );
 
   /// The website's `computeChargesWith` (src/lib/pricing.ts), without a tip.
@@ -150,6 +157,8 @@ class PhoneOrderDraft {
     required this.shop,
     required this.lines,
     required this.address,
+    required this.lat,
+    required this.lng,
     this.customerName = '',
     this.note = '',
   });
@@ -157,6 +166,10 @@ class PhoneOrderDraft {
   final String shop;
   final Map<String, int> lines;
   final String address;
+
+  /// The customer's door on the map: where the rider goes.
+  final double lat;
+  final double lng;
   final String customerName;
   final String note;
 
@@ -167,6 +180,7 @@ class PhoneOrderDraft {
       for (final e in lines.entries) {'itemId': e.key, 'qty': e.value},
     ],
     'address': address,
+    'pin': {'lat': lat, 'lng': lng},
     if (customerName.isNotEmpty) 'customerName': customerName,
     if (note.isNotEmpty) 'note': note,
   };

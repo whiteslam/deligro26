@@ -1132,10 +1132,10 @@ button.card:active {
 }
 
 /* ---------- Home themes ----------
-   Everyday and festival looks for the customer Home (src/lib/themes/home-theme.ts).
+   The customer Home's look, every day and on a festival (src/lib/themes/home-theme.ts).
    The colours are set on the shell, not on the page, because three things outside
    the page wear them: the scroller's notch strip, the frame's status bar and the
-   header. `--theme-top` is also HOME_THEME_BAR in lib/theme-colors.ts.
+   header. Everyday's `--theme-top` is also HOME_THEME_BAR in lib/theme-colors.ts.
    Text contrast is checked by `npm run test:home-themes`. */
 .app-shell:has([data-home-theme="everyday"]),
 .theme-preview[data-home-theme="everyday"] {
@@ -1157,20 +1157,19 @@ button.card:active {
   --theme-cta: #ffc94d;
   --theme-cta-ink: #2a1305;
 }
-.app-shell:has([data-home-theme="newyear"]),
-.theme-preview[data-home-theme="newyear"] {
-  --theme-top: #0c1f4d;
-  --theme-end: #17508a;
-  --theme-ink: #ffffff;
-  --theme-head: #17508a;
-  --theme-ring: #ffc94d;
-  --theme-order-mark: #ffc94d;
-  --theme-tile: 50%;
-  --theme-cta: #ffc94d;
-  --theme-cta-ink: #0c1f4d;
-}
-[data-theme="dark"] .app-shell:has([data-home-theme="newyear"]) {
-  --theme-head: #8cc4ff;
+/* A festival: the colours chosen in Developer → Festival themes (lib/festival/look.ts),
+   whose contrast is checked when they are saved. */
+.app-shell:has([data-home-theme="festival"]),
+.theme-preview[data-home-theme="festival"] {
+  --theme-top: var(--fest-from);
+  --theme-end: var(--fest-to);
+  --theme-ink: var(--fest-ink);
+  --theme-head: var(--accent-ink);
+  --theme-ring: var(--fest-mark);
+  --theme-order-mark: var(--fest-mark);
+  --theme-cta: var(--fest-mark);
+  --theme-cta-ink: var(--fest-from);
+  --theme-tile: 20px;
 }
 
 /* Top half only: the foot of the scroller, under the tab bar, stays the page. */
@@ -1241,15 +1240,36 @@ button.card:active {
   fill: var(--bg);
   pointer-events: none;
 }
-/* Behind the slides, or (New Year's rooftops) in front of them. Never tappable. */
+/* Behind the slides, or (the rooftops) in front of them. Never tappable. */
 .theme-scenery {
   position: absolute;
   inset: auto 0 0;
   width: 100%;
   pointer-events: none;
 }
+/* The app's town picture, 4:3 with the houses in its lower half and sky above. A wide
+   screen gets a longer street, not a taller town. */
+.theme-town {
+  position: absolute;
+  inset: auto 0 0;
+  height: 124px;
+  background: bottom center / auto 100% repeat-x;
+  pointer-events: none;
+}
 .theme-scenery-front {
   z-index: 2;
+}
+.theme-motif {
+  position: absolute;
+  top: 26px;
+  right: 34px;
+  display: grid;
+  width: 108px;
+  height: 108px;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--theme-order-mark) 16%, transparent);
+  color: var(--theme-order-mark);
 }
 /* An ad inside the scene. No card and no edge: the photo is masked on the three sides
    that meet the ground, so whatever the ad's own colours are, it dissolves into it. */
@@ -1558,21 +1578,6 @@ button.card:active {
     animation: none;
   }
 }
-.splash.splash-newyear {
-  background: linear-gradient(#0c1f4d, #17508a);
-}
-.splash-newyear .splash-brand {
-  top: 34%;
-}
-.splash-greeting {
-  margin-top: 26px;
-  font-family: var(--font-festive), var(--font-inter), sans-serif;
-  font-size: 32px;
-  line-height: 1.1;
-  text-align: center;
-  color: #fff;
-}
-
 /* ---------- Splash ----------
    Brand moment on cold start. Uses the theme tokens directly so it inherits
    whatever the pre-paint bootstrap set — no flash, correct in light and dark.
@@ -2260,6 +2265,13 @@ input:focus-visible + .c-switch {
   background: var(--surface);
   padding: 6px 10px;
   font-size: 13px;
+}
+/* A list, a date and a box side by side share one height. */
+.console-theme :is(select, button, input:not([type="checkbox"], [type="radio"], [type="file"])).ui-field {
+  min-height: 36px;
+}
+.console-theme .c-form :is(select, button, input).ui-field {
+  min-height: 0;
 }
 .console-theme .ui-field:focus {
   border-color: var(--accent);

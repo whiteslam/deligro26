@@ -34,18 +34,22 @@ Use the script, from `apps/` (needs `env/prod.json` and `android/key.properties`
 .\build-release.ps1 -App manager            # add -Bundle for a Play Store .aab
 ```
 
-It builds with `--obfuscate --split-debug-info` and writes to
-`apps/manager/build/release-out/`:
+It builds with `--obfuscate --split-debug-info` and writes to `release-apk/` at the top
+of the repo (gitignored), one folder for all four apps. Every file runs on Android 7.0
+and newer; the folders differ by the phone's processor:
 
-- `deligro-manager-<version>.apk`: arm + arm64 in one file, works on every phone. **Use
-  this one** for the Admin → Settings download link and the GitHub release.
-- `…-arm64-v8a.apk` / `…-armeabi-v7a.apk`: smaller files for 64-bit / old 32-bit
-  phones, if you want to offer them as well.
-- `…-x86_64-emulator-only.apk`: PC emulator only; never publish it.
-- `symbols/`: keep it with the release (it is gitignored, under `build/`). Without
-  it an obfuscated crash trace cannot be read
-  (`flutter symbolize -i trace.txt -d symbols/phones/app.android-arm64.symbols`).
-- `SHA256SUMS.txt`.
+- `1-all-phones-android-7-and-newer/deligro-manager-<version>.apk`: arm + arm64 in one file,
+  works on every phone. **Use this one** for the Admin → Settings download link and the
+  GitHub release.
+- `2-newer-64-bit-phones-…/` and `3-old-32-bit-phones-…/`: smaller files, if you want to
+  offer them as well.
+- `4-pc-emulator-only/`: PC emulator only; never publish it.
+- `symbols/manager/`: keep it with the release. Without it an obfuscated crash trace cannot be
+  read (`flutter symbolize -i trace.txt -d symbols/manager/phones/app.android-arm64.symbols`).
+- `SHA256SUMS.txt`, `READ-ME.txt`.
+
+Only the newest build is kept: when a build succeeds, this app's older APKs in that folder
+are deleted. The other apps' files stay, and a failed build deletes nothing.
 
 Every APK of one release carries the pubspec build number as its versionCode
 (`force-version-code-ignoring-abi`), so a later build always updates it.
@@ -57,7 +61,7 @@ Smoke-test the release APK on a phone or the emulator before publishing.
   app's, and release builds must be signed with the `manager` alias of
   `deligro-release.jks` (`android/key.properties`, gitignored) or Android
   refuses the update. Without it the release falls back to debug keys.
-- `pubspec.yaml` `version` (now `2.2.1+5`; codes used so far 2, 3, 4, 5) and
+- `pubspec.yaml` `version` (now `2.5.0+10`; codes used so far 2 to 10) and
   `lib/config/env.dart` `versionCode`/`versionName` move together
   (`test/env_version_test.dart` checks); publish a new build on the `manager`
   track in Admin → Settings.

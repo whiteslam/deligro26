@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import type { Banner, Category } from "@/types";
+import type { PublicFestival } from "@/lib/festival/catalog";
 import type { HomeTheme } from "@/lib/themes/home-theme";
 import { HOME_THEME_BAR, THEME_BG } from "@/lib/theme-colors";
+import { cn } from "@/lib/utils/cn";
 import { PromoBannerCarousel } from "@/components/home/promo-banner-carousel";
 import { ThemeScenery, ThemeSubject } from "@/components/home/theme-art";
 
@@ -15,10 +17,13 @@ const CAPTION_MS = 6000;
  * The stage itself: ground, slides, scenery, curved foot. Also drawn by the admin's ad
  * form, which is why it takes its colours from `data-home-theme` on any parent.
  */
-export function ThemeStage({ id, children }: Readonly<{ id: HomeTheme["id"]; children: React.ReactNode }>) {
+export function ThemeStage({
+  festival,
+  children,
+}: Readonly<{ festival: PublicFestival | null; children: React.ReactNode }>) {
   return (
     <div className="theme-stage">
-      <ThemeScenery id={id} />
+      <ThemeScenery festival={festival} />
       {children}
       <svg className="theme-edge" viewBox="0 0 402 16" preserveAspectRatio="none" aria-hidden>
         <path d="M0 16V0Q201 30 402 0V16Z" />
@@ -50,27 +55,28 @@ export function ThemedHero({ theme, banners }: Readonly<{ theme: HomeTheme; bann
 
   // The phone tints the strip behind its own clock from this tag, so it has to be
   // the header's colour while Home is open and the page's again afterwards.
+  const { festival } = theme;
   useEffect(() => {
     const meta = document.querySelector('meta[name="theme-color"]');
     const mode = () => (document.documentElement.dataset.theme === "dark" ? "dark" : "light");
-    meta?.setAttribute("content", HOME_THEME_BAR[theme.id][mode()]);
+    meta?.setAttribute("content", festival ? festival[mode()].bannerFrom : HOME_THEME_BAR[mode()]);
     return () => meta?.setAttribute("content", THEME_BG[mode()]);
-  }, [theme.id]);
+  }, [festival]);
 
   const caption = theme.captions[turn % theme.captions.length];
-  const art = <ThemeSubject id={theme.id} className="absolute inset-0 size-full" />;
+  const art = <ThemeSubject festival={festival} />;
   const lead = (
     <div className="relative h-full">
       {art}
       <div key={turn} className="theme-caption absolute left-[18px] top-5 w-[54%]">
-        <p className="theme-title">{caption.title}</p>
-        <p className="mt-2 text-[14px] font-semibold leading-snug">{caption.sub}</p>
+        <p className={cn("theme-title", caption.title.length > 24 && "is-long")}>{caption.title}</p>
+        <p className="mt-2 line-clamp-3 text-[14px] font-semibold leading-snug">{caption.sub}</p>
       </div>
     </div>
   );
 
   return (
-    <ThemeStage id={theme.id}>
+    <ThemeStage festival={festival}>
       {alone ? (
         lead
       ) : (

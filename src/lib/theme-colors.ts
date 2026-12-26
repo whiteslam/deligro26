@@ -24,11 +24,8 @@ export const THEME_BG = {
 } as const;
 
 /**
- * The same tag's colour while a themed Home is on screen: the top of its header,
- * `--theme-top` in globals.css. `scripts/qa/home-themes.ts` asserts they match.
+ * The same tag's colour while the Everyday Home is on screen: the top of its header,
+ * `--theme-top` in globals.css. `scripts/qa/home-themes.ts` asserts they match. On a
+ * festival it is the festival's own `bannerFrom`.
  */
-export const HOME_THEME_BAR = {
-  everyday: { light: "#f6b02a", dark: "#4a230a" },
-  newyear: { light: "#0c1f4d", dark: "#0c1f4d" },
-} as const;
-
+export const HOME_THEME_BAR = { light: "#f6b02a", dark: "#4a230a" } as const;

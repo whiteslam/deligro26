@@ -169,11 +169,16 @@ class CatalogRepository {
   }
 
   Future<PlatformSettings> settings() async {
-    final row = await _db
-        .from('platform_settings')
-        .select(PlatformSettings.columns)
-        .eq('id', true)
-        .maybeSingle();
+    Future<Map<String, dynamic>?> read(String columns) =>
+        _db.from('platform_settings').select(columns).eq('id', true).maybeSingle();
+    Map<String, dynamic>? row;
+    try {
+      row = await read(PlatformSettings.columnsWithTaxRule);
+    } on PostgrestException catch (e) {
+      // 42703: no such column, a database without migration 0214. The rest is still there.
+      if (e.code != '42703') rethrow;
+      row = await read(PlatformSettings.columns);
+    }
     return row == null ? PlatformSettings.defaults : PlatformSettings.fromRow(row);
   }
 
@@ -201,7 +206,29 @@ class CatalogRepository {
         .contains('placements', [placement])
         .order('priority', ascending: false)
         .order('display_order');
-    return [for (final r in rows) PromoBanner.fromRow(r)];
+    return _withLiveShops([for (final r in rows) PromoBanner.fromRow(r)]);
+  }
+
+  /// Drops a banner whose shop has no page to open, as the website does
+  /// (withLiveShops in src/lib/data-access/banners.ts). It would promise an offer
+  /// and then lead to "not found". Also when the check itself fails.
+  Future<List<PromoBanner>> _withLiveShops(List<PromoBanner> banners) async {
+    final slugs = [
+      for (final b in banners)
+        if (b.shopSlug != null) b.shopSlug!,
+    ];
+    if (slugs.isEmpty) return banners;
+    Set<String> live;
+    try {
+      final rows = await _db.from('restaurants').select('slug').inFilter('slug', slugs).eq('approved', true);
+      live = {for (final r in rows) '${r['slug']}'};
+    } catch (_) {
+      live = const {};
+    }
+    return [
+      for (final b in banners)
+        if (b.shopSlug == null || live.contains(b.shopSlug)) b,
+    ];
   }
 
   /// Operator replacements for the category tile photos (migration 0037).

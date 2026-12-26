@@ -34,6 +34,9 @@ const u = (n: number) => `7a7a7a7a-1111-4111-8111-${String(n).padStart(12, "0")}
 const [Z1, Z2, S1, S2, M, NEHA, NEWBIE] = [1, 2, 3, 4, 5, 6, 7].map(u);
 const KEY = u(90);
 const PHONE = "+919876543210";
+/** In Bemetara, and in Raipur, 60 km away. */
+const DOOR = { lat: 21.7152, lng: 81.5339 };
+const RAIPUR = { lat: 21.2514, lng: 81.6296 };
 
 const dish = (id: string, name: string, extra: Row = {}): Row => ({
   id, external_id: null, name, price: 120, discount_price: null, veg: true, available: true, category: "Thali", stock_qty: null,
@@ -53,6 +56,7 @@ const tables: Record<string, Row[]> = {
   menu_items: dishes,
   menu_item_variants: [{ menu_item_id: "d2", available: true }],
   profiles: [{ id: NEHA, full_name: "Neha", phone: PHONE, role: "customer" }],
+  platform_settings: [{ id: true, delivery_fee: 30, tax_rate: 0.05, free_delivery_threshold: 0, min_order: 150, delivery_radius_km: 8, accepting_orders: true, tax_after_discount: true }],
   orders: [],
   order_items: [],
 };
@@ -144,7 +148,7 @@ async function main() {
   const actor = { id: M, role: "manager" } as Parameters<typeof desk.placePhoneOrder>[0];
   const input = (extra: Partial<Parameters<typeof desk.placePhoneOrder>[2]> = {}) => ({
     phone: "98765 43210", restaurantSlug: "spice-hub", lines: [{ itemId: "d1", qty: 2 }],
-    address: { label: "Phone order", line: "12 Main Road" }, clientActionId: KEY, ...extra,
+    address: { label: "Phone order", line: "12 Main Road", ...DOOR }, clientActionId: KEY, ...extra,
   });
   const refusal = async (p: Promise<unknown>) => p.then(() => "placed", (e) => desk.phoneOrderErrorCode(e) ?? `threw ${String((e as Error).message ?? e)}`);
 
@@ -172,6 +176,8 @@ async function main() {
   check("it is on the account that holds the number", row.customer_id === NEHA && !first.customerCreated);
   check("it names the manager, the channel and cash", row.placed_by === M && row.channel === "phone" && row.payment_method === "cod" && row.status === "placed");
   check("the server priced it", first.total === row.total && Number(row.total) >= 200, { first: first.total, row: row.total });
+  const kept = row.address as { lat?: number; lng?: number; line?: string };
+  check("the pin is kept for the rider", kept.lat === DOOR.lat && kept.lng === DOOR.lng && kept.line === "12 Main Road", kept);
   shopStatus = "closed";
   const again = await desk.placePhoneOrder(actor, mine, input());
   shopStatus = "open";
@@ -196,16 +202,27 @@ async function main() {
   check("a new number gets one account, and the order is on it", fresh.customerCreated && accounts === 1 && tables.orders[4].customer_id === NEWBIE);
   check("a bad number is refused before any account", (await refusal(desk.placePhoneOrder(actor, mine, input({ phone: "12345", clientActionId: u(95) })))) === "invalid_phone" && accounts === 1);
   check("a dish with sizes is refused", (await refusal(desk.placePhoneOrder(actor, mine, input({ lines: [{ itemId: "d2", qty: 1 }], clientActionId: u(96) })))) === "needs_options");
+
+  console.log("\n── the app's own rules (rule book, 2026-12-23) ──");
+  const before = tables.orders.length;
+  const at = (p: { lat: number; lng: number }) => input({ address: { label: "Phone order", line: "12 Main Road", ...p }, clientActionId: u(97) });
+  check("an address outside the delivery area is refused", (await refusal(desk.placePhoneOrder(actor, mine, at(RAIPUR)))) === "outside_area");
+  check("a pin that is nowhere is refused", (await refusal(desk.placePhoneOrder(actor, mine, at({ lat: NaN, lng: NaN })))) === "address_unpinned");
+  const small = await desk.placePhoneOrder(actor, mine, input({ lines: [{ itemId: "d1", qty: 1 }], clientActionId: u(98) })).catch((e: unknown) => e);
+  check("below the minimum order is refused, with how much to add", desk.phoneOrderErrorCode(small) === "below_minimum" && (desk.phoneOrderErrorDetail(small) ?? "").includes("₹50"), desk.phoneOrderErrorDetail(small));
+  check("...and none of them left an order", tables.orders.length === before);
   server.close();
 
   console.log("\n── the request body ──");
-  const good = { phone: "9876543210", shop: "spice-hub", lines: [{ itemId: "d1", qty: 2 }], address: "12 Main Road", clientActionId: KEY };
+  const good = { phone: "9876543210", shop: "spice-hub", lines: [{ itemId: "d1", qty: 2 }], address: "12 Main Road", pin: DOOR, clientActionId: KEY };
   const parsed = parsePhoneOrderBody({ ...good, total: 1, placedBy: "x" });
   check("a good body parses, and an amount in it is ignored", parsed.ok && !JSON.stringify(parsed.input).includes("total") && !JSON.stringify(parsed.input).includes("placedBy"));
   const bad = (patch: Row) => {
     const r = parsePhoneOrderBody({ ...good, ...patch });
     return r.ok ? "ok" : r.field;
   };
+  check("the pin goes to the desk", parsed.ok && parsed.input.address.lat === DOOR.lat && parsed.input.address.lng === DOOR.lng);
+  check("no pin, or one that is not a place, is named", [undefined, null, {}, { lat: "21", lng: 81 }, { lat: 91, lng: 81 }, { lat: 21, lng: 181 }].every((pin) => bad({ pin }) === "pin"));
   check("a missing body is refused", !parsePhoneOrderBody(null).ok);
   check("each bad field is named",
     bad({ phone: 98 }) === "phone" && bad({ shop: "" }) === "shop" && bad({ address: " " }) === "address" &&

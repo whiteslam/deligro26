@@ -4,6 +4,7 @@ import { managerApiContext, managerWriteLimit, readJsonObject } from "@/lib/auth
 import {
   listOrderableShops,
   phoneOrderErrorCode,
+  phoneOrderErrorDetail,
   phoneOrdersReady,
   placePhoneOrder,
 } from "@/lib/data-access/manager-phone-orders";
@@ -20,8 +21,9 @@ export const dynamic = "force-dynamic";
  * The same code as the website's /manager/new-order (manager-phone-orders.ts).
  *
  * GET → 200 { ready, shops: [{ slug, name, open }], bill: { deliveryFee, taxRate,
- *   freeDeliveryThreshold, minOrder, acceptingOrders, maintenanceMessage } }
- * POST { phone, customerName?, shop, lines: [{ itemId, qty }], address, note?,
+ *   freeDeliveryThreshold, minOrder, deliveryRadiusKm, acceptingOrders, maintenanceMessage } }
+ * POST { phone, customerName?, shop, lines: [{ itemId, qty }], address,
+ *   pin: { lat, lng }, note?,
  *   clientActionId } → 201 { order: { id, code, total, customerCreated } }
  *   → 400 bad_request (field)  → 409 { error: <PhoneOrderError>, message }  → 429
  * The body carries no amount: the server prices the order. Sending the same
@@ -44,6 +46,7 @@ export async function GET() {
         taxRate: settings.taxRate,
         freeDeliveryThreshold: settings.freeDeliveryThreshold,
         minOrder: settings.minOrder,
+        deliveryRadiusKm: settings.deliveryRadiusKm,
         acceptingOrders: settings.acceptingOrders,
         maintenanceMessage: settings.maintenanceMessage,
       },
@@ -70,7 +73,7 @@ export async function POST(request: Request) {
     );
   } catch (err) {
     const code = phoneOrderErrorCode(err);
-    if (code) return NextResponse.json({ error: code, message: PHONE_ORDER_MESSAGES[code] }, { status: 409 });
+    if (code) return NextResponse.json({ error: code, message: phoneOrderErrorDetail(err) ?? PHONE_ORDER_MESSAGES[code] }, { status: 409 });
     return actionFailed();
   }
 }

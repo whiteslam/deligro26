@@ -4,7 +4,6 @@ import { SHOP_RUNNING_LATE } from "@/lib/orders/shop-delay";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useFestivalGreeting } from "@/components/home/festival-greeting";
 import {
   Phone,
   Check,
@@ -209,7 +208,6 @@ export function TrackingView({
 }>) {
   const router = useRouter();
   const params = useSearchParams();
-  const greeting = useFestivalGreeting();
   const justPlaced = params.get("placed") === "1";
   const [toast, setToast] = useState(justPlaced);
 
@@ -428,7 +426,7 @@ export function TrackingView({
             <Check className="size-4" strokeWidth={3} />
           </span>
           <span className="text-sm font-bold">
-            {greeting ? `Order placed · ${greeting}` : "Order placed"}
+            Order placed
           </span>
         </div>
       ) : null}

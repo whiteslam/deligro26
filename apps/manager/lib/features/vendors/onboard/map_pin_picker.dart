@@ -9,12 +9,25 @@ import '../../orders/order_mini_map.dart';
 /// Bemetara town centre — where the map opens before anything is pinned.
 const _fallbackCentre = LatLng(21.7152, 81.5339);
 
-/// Tap the map to put the shop's pin there (§4.2). Approval needs a pin.
+/// Tap the map to put a pin there: a new shop (§4.2), or a caller's door.
 class MapPinPicker extends ConsumerStatefulWidget {
-  const MapPinPicker({super.key, required this.pin, required this.onPin, this.height = 240});
+  const MapPinPicker({
+    super.key,
+    required this.pin,
+    required this.onPin,
+    this.height = 240,
+    this.icon = Icons.storefront,
+    this.label = 'Shop',
+    this.areaKm = 0,
+  });
   final LatLng? pin;
   final ValueChanged<LatLng> onPin;
   final double height;
+  final IconData icon;
+  final String label;
+
+  /// Draws the delivery area around the town, this many km wide. 0: no limit, no ring.
+  final double areaKm;
 
   @override
   ConsumerState<MapPinPicker> createState() => _MapPinPickerState();
@@ -53,13 +66,24 @@ class _MapPinPickerState extends ConsumerState<MapPinPicker> {
           ),
           children: [
             if (tiles) osmTiles() else ColoredBox(color: c.surface2),
+            if (widget.areaKm > 0)
+              CircleLayer(circles: [
+                CircleMarker(
+                  point: _fallbackCentre,
+                  radius: widget.areaKm * 1000,
+                  useRadiusInMeter: true,
+                  color: Colors.transparent,
+                  borderColor: c.accent,
+                  borderStrokeWidth: 2,
+                ),
+              ]),
             if (widget.pin != null)
               MarkerLayer(markers: [
                 Marker(
                   point: widget.pin!,
                   width: 36,
                   height: 36,
-                  child: MapPin(icon: Icons.storefront, color: c.accent, fg: c.onAccent, label: 'Shop'),
+                  child: MapPin(icon: widget.icon, color: c.accent, fg: c.onAccent, label: widget.label),
                 ),
               ]),
           ],

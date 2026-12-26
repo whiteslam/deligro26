@@ -1,9 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useFestivalGreeting } from "@/components/home/festival-greeting";
-import { ThemeArt } from "@/components/home/theme-art";
-import { themeFont } from "@/components/home/theme-font";
 
 /**
  * Has the splash already played during this page load? Module-level, so it
@@ -22,15 +19,11 @@ let played = false;
  * Brand splash: solid Deligro orange with the wordmark and delivery-rider
  * artwork. Both raster pieces were cropped from the source and sharpened;
  * the background is a live CSS fill so it stays crisp on every screen.
- *
- * On a festival's dates it wears the festival instead. Only the customer layout says
- * so: opened from the login page there is no greeting, and the brand splash shows.
  */
 export function SplashScreen() {
   // First mount this load → visible; any later mount (client nav) → skip.
   const [visible, setVisible] = useState(!played);
   const [hiding, setHiding] = useState(false);
-  const greeting = useFestivalGreeting();
 
   useEffect(() => {
     if (!visible) return;
@@ -47,7 +40,7 @@ export function SplashScreen() {
 
   return (
     <div
-      className={greeting ? `splash splash-newyear ${themeFont.variable}` : "splash"}
+      className="splash"
       data-hiding={hiding}
       role="status"
       aria-label="Deligro — all in one delivery app"
@@ -56,26 +49,20 @@ export function SplashScreen() {
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           className="splash-logo"
-          // The clear one has no amber box behind the letters.
-          src={greeting ? "/splash-logo-clear.webp" : "/splash-logo.webp"}
+          src="/splash-logo.webp"
           alt="Deligro"
           decoding="async"
         />
-        {greeting ? <p className="splash-greeting">{greeting}</p> : null}
         <p className="splash-credit">Phoxera Solutions Private Limited</p>
       </div>
-      {greeting ? (
-        <ThemeArt id="newyear" viewBox="190 0 212 208" className="splash-art" />
-      ) : (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          className="splash-art"
-          src="/splash-art.webp"
-          alt=""
-          aria-hidden
-          decoding="async"
-        />
-      )}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        className="splash-art"
+        src="/splash-art.webp"
+        alt=""
+        aria-hidden
+        decoding="async"
+      />
     </div>
   );
 }

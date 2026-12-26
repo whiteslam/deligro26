@@ -1,0 +1,53 @@
+name: deligro_motion
+description: Festival themes and the small motion kit shared by the customer, partner, rider and manager apps.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ">=3.6.0 <4.0.0"
+  flutter: ">=3.27.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  assets:
+    - fonts/OFL-Inter.txt
+    - fonts/OFL-JetBrainsMono.txt
+    - fonts/OFL-Baloo2.txt
+    - assets/town/
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: fonts/Inter-400.ttf
+          weight: 400
+        - asset: fonts/Inter-500.ttf
+          weight: 500
+        - asset: fonts/Inter-600.ttf
+          weight: 600
+        - asset: fonts/Inter-700.ttf
+          weight: 700
+        - asset: fonts/Inter-800.ttf
+          weight: 800
+    - family: JetBrainsMono
+      fonts:
+        - asset: fonts/JetBrainsMono-400.ttf
+          weight: 400
+        - asset: fonts/JetBrainsMono-500.ttf
+          weight: 500
+        - asset: fonts/JetBrainsMono-600.ttf
+          weight: 600
+        - asset: fonts/JetBrainsMono-700.ttf
+          weight: 700
+        - asset: fonts/JetBrainsMono-800.ttf
+          weight: 800
+    # The festival greeting on Home.
+    - family: Baloo2
+      fonts:
+        - asset: fonts/Baloo2-800.ttf
+          weight: 800

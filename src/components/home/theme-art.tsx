@@ -1,12 +1,16 @@
-import type { HomeThemeId } from "@/lib/themes/home-theme";
+import type { PublicFestival } from "@/lib/festival/catalog";
+import { FestivalMotifMark } from "@/components/festival/festival-motif";
+import { townPictures } from "@/lib/themes/festival-town";
+import { cn } from "@/lib/utils/cn";
 
 /**
- * The drawings behind the home themes. Fixed artwork colours, like the splash:
- * they follow neither the light nor the dark palette.
+ * The drawings behind Home's stage. Everyday's are fixed artwork colours, like the
+ * splash: they follow neither the light nor the dark palette. A festival's town is the
+ * customer app's own picture.
  *
  * Each is in layers, because the ads slide between them: the ground stays put behind,
- * the subject belongs to the caption slide, and New Year's skyline stands in front of
- * everything, so an ad's photo rises from behind the rooftops.
+ * the subject belongs to the caption slide, and the rooftops stand in front of
+ * everything, so an ad's photo rises from behind them.
  */
 
 const range = (n: number) => Array.from({ length: n }, (_, i) => i);
@@ -39,72 +43,6 @@ function Handi() {
   );
 }
 
-function Burst({ x, y, s, a, b, delay }: Readonly<{ x: number; y: number; s: number; a: string; b: string; delay: number }>) {
-  return (
-    <g transform={`translate(${x} ${y}) scale(${s})`}>
-      <g className="theme-twinkle" style={{ animationDelay: `-${delay}s` }}>
-        {range(12).map((i) => (
-          <g key={i} transform={`rotate(${i * 30})`}>
-            <path d="M0-12V-30" stroke={a} strokeWidth="2.6" strokeLinecap="round" />
-            <circle cy="-39" r="2.6" fill={b} />
-            <path d="M0-9V-18" stroke={b} strokeWidth="1.6" strokeLinecap="round" transform="rotate(15)" />
-          </g>
-        ))}
-        <circle r="3" fill="#fff" />
-      </g>
-    </g>
-  );
-}
-
-/** None behind the caption: a star beside a word reads as a full stop. */
-const STARS = [
-  [246, 14], [272, 34], [294, 8], [352, 12], [388, 26], [366, 66], [396, 76], [240, 62],
-  [286, 150], [338, 172], [214, 146], [180, 170], [140, 152], [96, 176], [52, 158], [16, 172],
-];
-
-const ROOFS = [36, 50, 30, 60, 42, 54, 33];
-
-function Fireworks() {
-  return (
-    <>
-      {STARS.map(([x, y], i) => (
-        <circle key={i} cx={x} cy={y} r={i % 3 ? 1 : 1.7} fill="#fff" opacity={0.35 + (i % 4) * 0.15} />
-      ))}
-      <Burst x={322} y={62} s={1.25} a="#ffc94d" b="#fff0b8" delay={0.2} />
-      <Burst x={250} y={108} s={0.62} a="#ff6f91" b="#ffd0dc" delay={1} />
-      <Burst x={376} y={128} s={0.62} a="#5fe0d0" b="#d5fff8" delay={1.7} />
-    </>
-  );
-}
-
-/** Drawn on 402×80, standing on its bottom edge. */
-function Skyline() {
-  return range(16).map((i) => {
-    const h = ROOFS[i % 7];
-    const x = i * 26;
-    // Dark windows in the middle, where the slide dots sit.
-    const lit = x < 140 || x > 240;
-    return (
-      <g key={i}>
-        <rect x={x} y={80 - h} width="27" height={h} fill={i % 2 ? "#081537" : "#0b1c47"} />
-        {lit
-          ? range(4).map((j) => (
-              <rect
-                key={j}
-                x={x + 6 + (j % 2) * 9}
-                y={88 - h + (j >> 1) * 12}
-                width="4"
-                height="6"
-                fill="#ffd36b"
-                opacity={(i + j) % 3 ? 0.9 : 0.2}
-              />
-            ))
-          : null}
-      </g>
-    );
-  });
-}
-
 /** Everyday's far hill, on 402×110, behind the slides. */
 function FarHill() {
   return <path d="M0 62Q110 26 230 52T402 34V110H0Z" fill="#ef7a16" />;
@@ -133,16 +71,23 @@ function Town() {
 }
 
 /** What stays still while the slides move: the ground behind them, the rooftops in front. */
-export function ThemeScenery({ id }: Readonly<{ id: HomeThemeId }>) {
+export function ThemeScenery({ festival }: Readonly<{ festival: PublicFestival | null }>) {
+  if (festival) {
+    const { town, glow } = townPictures(festival.key);
+    return (
+      <>
+        {glow ? <span className="theme-town theme-town-glow" style={{ backgroundImage: `url(${glow})` }} aria-hidden /> : null}
+        <span className="theme-town theme-scenery-front" style={{ backgroundImage: `url(${town})` }} aria-hidden />
+      </>
+    );
+  }
   return (
     <>
-      {id === "everyday" ? (
-        <svg viewBox="0 0 402 110" preserveAspectRatio="xMidYMax slice" className="theme-scenery h-[110px]" aria-hidden>
-          <FarHill />
-        </svg>
-      ) : null}
+      <svg viewBox="0 0 402 110" preserveAspectRatio="xMidYMax slice" className="theme-scenery h-[110px]" aria-hidden>
+        <FarHill />
+      </svg>
       <svg viewBox="0 0 402 80" preserveAspectRatio="xMidYMax slice" className="theme-scenery theme-scenery-front h-20" aria-hidden>
-        {id === "newyear" ? <Skyline /> : <Town />}
+        <Town />
       </svg>
     </>
   );
@@ -167,43 +112,36 @@ export function ThemeConfetti() {
   );
 }
 
-/** The caption slide's own drawing: the handi, or the fireworks. */
-export function ThemeSubject({ id, className }: Readonly<{ id: HomeThemeId; className?: string }>) {
+/** The caption slide's own drawing: the handi, or the festival's pattern. */
+export function ThemeSubject({ festival }: Readonly<{ festival: PublicFestival | null }>) {
+  if (festival) {
+    return festival.motif === "none" ? null : (
+      <span className="theme-motif" aria-hidden>
+        <FestivalMotifMark motif={festival.motif} className="theme-twinkle size-14" />
+      </span>
+    );
+  }
   return (
-    <svg viewBox="0 0 402 256" preserveAspectRatio="xMidYMax slice" className={className} aria-hidden>
-      <g transform={id === "newyear" ? undefined : "translate(0 36)"}>
-        {id === "newyear" ? <Fireworks /> : <Handi />}
+    <svg viewBox="0 0 402 256" preserveAspectRatio="xMidYMax slice" className="absolute inset-0 size-full" aria-hidden>
+      <g transform="translate(0 36)">
+        <Handi />
       </g>
     </svg>
   );
 }
 
-/** The whole scene in one picture, for the opening screen and the order card. */
-export function ThemeArt({
-  id,
-  viewBox = "0 0 402 208",
-  className,
-}: Readonly<{ id: HomeThemeId; viewBox?: string; className?: string }>) {
+/** A small square of the same drawing, for an ongoing order whose shop has no photo. */
+export function ThemeTile({ festival, className }: Readonly<{ festival: PublicFestival | null; className?: string }>) {
+  if (festival) {
+    return (
+      <span className={cn("grid place-items-center", className)} aria-hidden>
+        <FestivalMotifMark motif={festival.motif} className="size-7" />
+      </span>
+    );
+  }
   return (
-    <svg viewBox={viewBox} preserveAspectRatio="xMidYMax slice" className={className} aria-hidden>
-      {id === "newyear" ? (
-        <>
-          <Fireworks />
-          <g transform="translate(0 128)">
-            <Skyline />
-          </g>
-        </>
-      ) : (
-        <>
-          <g transform="translate(0 98)">
-            <FarHill />
-          </g>
-          <Handi />
-          <g transform="translate(0 128)">
-            <Town />
-          </g>
-        </>
-      )}
+    <svg viewBox="224 44 176 176" preserveAspectRatio="xMidYMax slice" className={className} aria-hidden>
+      <Handi />
     </svg>
   );
 }

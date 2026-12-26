@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/api.dart';
@@ -13,6 +14,7 @@ import '../../state/session.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/async_view.dart';
 import '../../widgets/zone_picker.dart';
+import '../vendors/onboard/map_pin_picker.dart';
 import 'dish_picker_sheet.dart';
 
 const newOrderPath = '/new-order';
@@ -71,6 +73,7 @@ class _ComposerState extends ConsumerState<_Composer> {
   Caller? _caller;
   DeskShop? _shop;
   DeskMenu? _menu;
+  LatLng? _pin;
   final Map<String, int> _qty = {};
 
   bool _finding = false;
@@ -99,7 +102,9 @@ class _ComposerState extends ConsumerState<_Composer> {
       if ((_qty[d.id] ?? 0) > 0) (dish: d, qty: _qty[d.id]!),
   ];
 
-  bool get _started => _phone.text.isNotEmpty || _shop != null || _address.text.isNotEmpty;
+  int get _subtotal => _lines.fold(0, (sum, l) => sum + l.dish.price * l.qty);
+
+  bool get _started => _phone.text.isNotEmpty || _shop != null || _pin != null || _address.text.isNotEmpty;
 
   /// The words for [e], or null when it signed the manager out.
   String? _say(Object e) {
@@ -191,7 +196,12 @@ class _ComposerState extends ConsumerState<_Composer> {
     if (_menu == null) return 'Wait for the menu to load.';
     if (!_menu!.open) return '${_shop!.name} is closed right now.';
     if (_lines.isEmpty) return 'Add at least one dish.';
+    final rules = widget.desk.rules;
+    if (rules.belowMinimum(_subtotal)) {
+      return 'Orders start at ${rupees(rules.minOrder)} of food. Add ${rupees(rules.minOrder - _subtotal)} more.';
+    }
     if (_address.text.trim().isEmpty) return 'Take the delivery address.';
+    if (_pin == null) return "Tap the map to put the pin on the customer's door.";
     return null;
   }
 
@@ -208,6 +218,8 @@ class _ComposerState extends ConsumerState<_Composer> {
       shop: _shop!.slug,
       lines: {for (final l in _lines) l.dish.id: l.qty},
       address: _address.text.trim(),
+      lat: _pin!.latitude,
+      lng: _pin!.longitude,
       note: _note.text.trim(),
     );
     final body = '${draft.toJson()}';
@@ -253,6 +265,7 @@ class _ComposerState extends ConsumerState<_Composer> {
       _caller = null;
       _shop = null;
       _menu = null;
+      _pin = null;
       _qty.clear();
       _placed = null;
       _sent = null;
@@ -289,7 +302,7 @@ class _ComposerState extends ConsumerState<_Composer> {
 
     final c = context.colors;
     final rules = widget.desk.rules;
-    final bill = rules.bill(_lines.fold(0, (sum, l) => sum + l.dish.price * l.qty));
+    final bill = rules.bill(_subtotal);
     final ready = widget.desk.ready;
     return PopScope(
       canPop: !_started && !_placing,
@@ -335,6 +348,28 @@ class _ComposerState extends ConsumerState<_Composer> {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  MapPinPicker(
+                    key: const Key('new-order-map'),
+                    pin: _pin,
+                    icon: Icons.home_rounded,
+                    label: 'Customer',
+                    areaKm: rules.deliveryRadiusKm,
+                    onPin: (at) {
+                      _rest.requestFocus();
+                      setState(() {
+                        _pin = at;
+                        _error = null;
+                      });
+                    },
+                  ),
+                  _Line(
+                    icon: _pin == null ? Icons.touch_app_outlined : Icons.check_circle,
+                    color: _pin == null ? c.accent : c.green,
+                    text: _pin == null
+                        ? "Tap the map on the customer's door. Ask for a landmark near them."
+                        : 'Pinned. The rider goes to this spot. Tap again to move it.',
+                  ),
+                  const SizedBox(height: 12),
                   TextField(
                     key: const Key('new-order-note'),
                     controller: _note,
@@ -358,11 +393,12 @@ class _ComposerState extends ConsumerState<_Composer> {
                     _BillRow('Taxes', rupees(bill.taxes)),
                     Divider(height: 18, color: c.line),
                     _BillRow('Cash to collect', rupees(bill.total), bold: true),
-                    if (rules.minOrder > 0 && bill.subtotal < rules.minOrder)
+                    if (rules.belowMinimum(bill.subtotal))
                       Padding(
                         padding: const EdgeInsets.only(top: 8),
                         child: Text(
-                          'Below the ${rupees(rules.minOrder)} minimum in the customer app. You can still place it.',
+                          'Orders start at ${rupees(rules.minOrder)} of food, the same as in the customer app. '
+                          'Add ${rupees(rules.minOrder - bill.subtotal)} more to place this one.',
                           style: TextStyle(fontSize: 13, color: c.amberText),
                         ),
                       ),

@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import type { Order, OrderStatus } from "@/types";
-import type { HomeThemeId } from "@/lib/themes/home-theme";
-import { ThemeArt } from "@/components/home/theme-art";
+import type { HomeTheme } from "@/lib/themes/home-theme";
+import { ThemeTile } from "@/components/home/theme-art";
 import { cn } from "@/lib/utils/cn";
 import { STATUS_META } from "@/lib/utils/order-status";
 import { PhotoTile } from "@/components/shared/photo-tile";
@@ -19,7 +19,7 @@ const STEPS: OrderStatus[] = ["PLACED", "KITCHEN", "READY", "ON_THE_WAY"];
 export function ActiveOrderStrip({
   order,
   theme = null,
-}: Readonly<{ order: Order | null; theme?: HomeThemeId | null }>) {
+}: Readonly<{ order: Order | null; theme?: HomeTheme | null }>) {
   if (!order) return null;
 
   const meta = STATUS_META[order.status];
@@ -37,11 +37,7 @@ export function ActiveOrderStrip({
       )}
     >
       {theme && !image ? (
-        <ThemeArt
-          id={theme}
-          viewBox={theme === "newyear" ? "276 10 92 92" : "224 44 176 176"}
-          className="theme-order-art size-14 shrink-0 rounded-xl"
-        />
+        <ThemeTile festival={theme.festival} className="theme-order-art size-14 shrink-0 rounded-xl" />
       ) : (
         <PhotoTile
           tint={tint}

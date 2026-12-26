@@ -1,8 +1,8 @@
 -- ============================================================
--- 0210 — A banner remembers its style
+-- 0219 — A banner remembers its style
 -- ------------------------------------------------------------
 -- STATUS: PENDING APPROVAL — not applied to any database.
--- Deploy order: … → 0208 → 0209 → 0210. The website works either way: without this
+-- Deploy order: any time after 0014. The website works either way: without this
 -- column every banner is drawn in the default style, and choosing another is refused
 -- with a message instead of being lost. Restart (redeploy) after applying: a running
 -- server remembers that the column was missing.

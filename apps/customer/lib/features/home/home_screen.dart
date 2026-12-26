@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:deligro_motion/deligro_motion.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -11,10 +14,12 @@ import '../../models/restaurant.dart';
 import '../../models/taxonomy.dart';
 import '../../models/weather.dart';
 import '../../state/campaigns.dart';
+import '../../state/festival.dart';
 import '../../state/location.dart';
 import '../../state/providers.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/common.dart';
+import '../../widgets/entrance.dart';
 import '../../widgets/restaurant_card.dart';
 
 /// Shop stars pulled toward the platform mean by how few people rated it
@@ -60,14 +65,36 @@ class HomeScreen extends ConsumerWidget {
         ]);
 
     final list = restaurants.value;
+    // The running festival, until its greeting is closed for the day.
+    final f = ref.watch(festivalProvider);
+    ref.watch(festivalGreetingProvider);
+    final greeting = ref.read(festivalGreetingProvider.notifier);
+    final festival = f == null || f.title.isEmpty || greeting.isClosed(f) ? null : f;
+    final splashGone = ref.watch(splashGoneProvider);
+    final page = Theme.of(context).brightness;
+    // The top of the page is the festival's sky, up to and behind the status bar.
+    final scene = festival == null ? null : TownScene.of(festival, page);
+    final sky = scene?.sky.first ?? context.colors.bg;
+
     final slivers = <Widget>[
-      const _HomeHeader(),
-      const SliverPersistentHeader(pinned: true, delegate: _SearchBarDelegate()),
-      if (settings != null && !settings.acceptingOrders)
-        SliverToBoxAdapter(child: _MaintenanceBanner(message: settings.maintenanceMessage)),
-      if (weather.isNotEmpty) SliverToBoxAdapter(child: WeatherBanner(notices: weather)),
-      if (active != null && active.status.inFlight)
-        SliverToBoxAdapter(child: _ActiveOrderStrip(order: active)),
+      _HomeHeader(scene: scene),
+      SliverPersistentHeader(pinned: true, delegate: _SearchBarDelegate(sky)),
+      // These arrive after the feed: they open it up instead of making it jump.
+      SliverToBoxAdapter(
+        child: SoftReveal(
+          child: _aboveFeed(
+            festival: festival,
+            play: splashGone,
+            onClose: greeting.close,
+            notices: [
+              if (settings != null && !settings.acceptingOrders)
+                _MaintenanceBanner(message: settings.maintenanceMessage),
+              if (weather.isNotEmpty) WeatherBanner(notices: weather),
+              if (active != null && active.status.inFlight) _ActiveOrderStrip(order: active),
+            ],
+          ),
+        ),
+      ),
       const SliverToBoxAdapter(child: SectionTitle('Categories')),
       const SliverToBoxAdapter(child: _CategoryStrip()),
       const SliverToBoxAdapter(child: _BannerSection()),
@@ -110,16 +137,18 @@ class HomeScreen extends ConsumerWidget {
         SliverToBoxAdapter(
           child: SectionTitle('Popular right now', trailing: _SeeAll(onTap: () => context.go('/search'))),
         ),
-        SliverToBoxAdapter(child: _PopularRail(restaurants: popular.take(6).toList())),
+        SliverToBoxAdapter(child: Entrance(child: _PopularRail(restaurants: popular.take(6).toList()))),
         SliverToBoxAdapter(
           child: SectionTitle('Restaurants near you', trailing: _SeeAll(onTap: () => context.go('/search'))),
         ),
-        SliverPadding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          sliver: SliverList.separated(
-            itemCount: nearby.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 20),
-            itemBuilder: (_, i) => RestaurantCard(restaurant: nearby[i]),
+        Entrance(
+          child: SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverList.separated(
+              itemCount: nearby.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 20),
+              itemBuilder: (_, i) => EntranceItem(index: i, child: RestaurantCard(restaurant: nearby[i])),
+            ),
           ),
         ),
         SliverToBoxAdapter(
@@ -137,20 +166,48 @@ class HomeScreen extends ConsumerWidget {
 
     // SafeArea so the pinned search field never slides under the status bar
     // once the location row has floated away.
-    return Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: RefreshIndicator(
-          onRefresh: refresh,
-          edgeOffset: 64,
-          child: CustomScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            slivers: slivers,
+    final body = SafeArea(
+      bottom: false,
+      child: ColoredBox(
+        color: context.colors.bg,
+        child: FestivalLayer(
+          // Waits for the splash, or it would play underneath it.
+          festival: splashGone ? f : null,
+          child: RefreshIndicator(
+            onRefresh: refresh,
+            edgeOffset: 64,
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: slivers,
+            ),
           ),
         ),
       ),
     );
+    return Scaffold(
+      backgroundColor: sky,
+      body: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemBars.styleFor(page).copyWith(
+          statusBarIconBrightness: (scene?.night ?? page == Brightness.dark) ? Brightness.light : Brightness.dark,
+        ),
+        child: body,
+      ),
+    );
   }
+}
+
+/// What opens the feed: the notices, and during a festival the town below them.
+/// What the customer needs to know comes first: a greeting never pushes it down.
+Widget _aboveFeed({
+  required Festival? festival,
+  required bool play,
+  required void Function(Festival) onClose,
+  required List<Widget> notices,
+}) {
+  final column = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: notices);
+  return festival == null
+      ? column
+      : TownHeader(festival, play: play, onClose: () => onClose(festival), above: column);
 }
 
 // ---------- Header ----------
@@ -158,14 +215,20 @@ class HomeScreen extends ConsumerWidget {
 /// Location chip and profile button. Floats away on scroll and snaps back,
 /// leaving the pinned search field — the web header's collapse.
 class _HomeHeader extends ConsumerWidget {
-  const _HomeHeader();
+  const _HomeHeader({required this.scene});
+
+  /// The festival sky this row stands on, or null for the normal look.
+  final TownScene? scene;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.colors;
     final loc = ref.watch(locationProvider);
+    final ink = scene?.ink ?? c.ink;
+    final muted = scene?.ink ?? c.muted;
     return SliverAppBar(
       floating: true,
+      backgroundColor: scene?.sky.first,
       snap: true,
       toolbarHeight: 64,
       titleSpacing: 16,
@@ -185,13 +248,13 @@ class _HomeHeader extends ConsumerWidget {
                   width: 30,
                   height: 30,
                   decoration: BoxDecoration(
-                    color: c.blue.withValues(alpha: .12),
+                    color: scene?.ink.withValues(alpha: .14) ?? c.blue.withValues(alpha: .12),
                     shape: BoxShape.circle,
                   ),
                   child: Icon(
                     loc.isFallback ? Icons.location_on_outlined : Icons.near_me_rounded,
                     size: 17,
-                    color: c.blue,
+                    color: scene?.ink ?? c.blue,
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -205,41 +268,35 @@ class _HomeHeader extends ConsumerWidget {
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: c.muted,
+                          color: muted,
                         ),
                       ),
                       Row(
                         children: [
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: MediaQuery.sizeOf(context).width * .4,
-                            ),
-                            child: Text(
-                              loc.label,
+                          // One line of text, cut once at the end: two cut halves read "Man… , Bem…".
+                          Flexible(
+                            child: Text.rich(
+                              TextSpan(
+                                text: loc.label,
+                                children: [
+                                  if (loc.sublabel != null && loc.sublabel!.isNotEmpty)
+                                    TextSpan(
+                                      text: ', ${loc.sublabel}',
+                                      style: TextStyle(fontWeight: FontWeight.w600, color: muted),
+                                    ),
+                                ],
+                              ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 15.5,
                                 fontWeight: FontWeight.w800,
                                 letterSpacing: -0.2,
-                                color: c.ink,
+                                color: ink,
                               ),
                             ),
                           ),
-                          if (loc.sublabel != null && loc.sublabel!.isNotEmpty)
-                            Flexible(
-                              child: Text(
-                                ', ${loc.sublabel}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                  color: c.muted,
-                                ),
-                              ),
-                            ),
-                          Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: c.muted),
+                          Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: muted),
                         ],
                       ),
                     ],
@@ -252,7 +309,7 @@ class _HomeHeader extends ConsumerWidget {
       ),
       actions: [
         Padding(
-          padding: const EdgeInsets.only(right: 12),
+          padding: const EdgeInsets.only(right: 16),
           child: IconButton(
             tooltip: 'Profile',
             onPressed: () => context.go('/profile'),
@@ -271,7 +328,9 @@ class _HomeHeader extends ConsumerWidget {
 
 /// The search field is a tap target into the Search tab — results live there.
 class _SearchBarDelegate extends SliverPersistentHeaderDelegate {
-  const _SearchBarDelegate();
+  const _SearchBarDelegate(this.color);
+
+  final Color color;
 
   static const _height = 66.0;
 
@@ -281,7 +340,7 @@ class _SearchBarDelegate extends SliverPersistentHeaderDelegate {
   double get maxExtent => _height;
 
   @override
-  bool shouldRebuild(covariant _SearchBarDelegate oldDelegate) => false;
+  bool shouldRebuild(covariant _SearchBarDelegate oldDelegate) => oldDelegate.color != color;
 
   @override
   Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
@@ -290,7 +349,7 @@ class _SearchBarDelegate extends SliverPersistentHeaderDelegate {
     // invalid ("layoutExtent exceeds paintExtent").
     return Container(
       height: _height,
-      color: c.bg,
+      color: color,
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
       child: Semantics(
         button: true,
@@ -317,7 +376,7 @@ class _SearchBarDelegate extends SliverPersistentHeaderDelegate {
                       'Search for a dish, cuisine or restaurant',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: c.muted, fontSize: 15),
+                      style: TextStyle(color: c.muted, fontSize: 14.5),
                     ),
                   ),
                 ],
@@ -337,7 +396,8 @@ class _SeeAll extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TextButton(
         onPressed: onTap,
-        style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
+        // No right padding: the arrow ends on the page's edge, like the cards.
+        style: TextButton.styleFrom(minimumSize: const Size(44, 44), padding: const EdgeInsets.only(left: 12)),
         child: const Row(
           mainAxisSize: MainAxisSize.min,
           children: [Text('See all'), Icon(Icons.chevron_right_rounded, size: 18)],
@@ -429,14 +489,14 @@ class _ActiveOrderStrip extends StatelessWidget {
         excludeSemantics: true,
         child: Material(
           color: c.surface,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(radiusBlock),
           child: InkWell(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(radiusBlock),
             onTap: () => context.push('/orders/${order.id}'),
             child: Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(radiusBlock),
                 border: Border.all(color: c.line),
               ),
               child: Row(
@@ -516,6 +576,8 @@ class _CategoryStrip extends ConsumerWidget {
             button: true,
             label: cat.label,
             excludeSemantics: true,
+            child: PressScale(
+              scale: .94,
             child: InkWell(
               borderRadius: BorderRadius.circular(radiusBlock),
               onTap: () => context.go('/search?category=${Uri.encodeComponent(cat.id)}'),
@@ -550,6 +612,7 @@ class _CategoryStrip extends ConsumerWidget {
                 ),
               ),
             ),
+            ),
           );
         },
       ),
@@ -561,19 +624,23 @@ class _PopularRail extends StatelessWidget {
   const _PopularRail({required this.restaurants});
   final List<Restaurant> restaurants;
 
+  static const _cardWidth = 210.0;
+
   @override
   Widget build(BuildContext context) => SizedBox(
-        height: 236,
+        // The card's own height: photo, then a name line and a details line that
+        // grow with the phone's text size.
+        height: _cardWidth / 1.35 + 14 + MediaQuery.textScalerOf(context).scale(43),
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 16),
           itemCount: restaurants.length,
           separatorBuilder: (_, _) => const SizedBox(width: 14),
           itemBuilder: (_, i) => SizedBox(
-            width: 210,
+            width: _cardWidth,
             child: Align(
               alignment: Alignment.topCenter,
-              child: RestaurantCard(restaurant: restaurants[i], compact: true),
+              child: EntranceItem(index: i, child: RestaurantCard(restaurant: restaurants[i], compact: true)),
             ),
           ),
         ),
@@ -588,10 +655,13 @@ class _BannerSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final banners = ref.watch(homeBannersProvider).value ?? const <PromoBanner>[];
-    if (banners.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(top: 18),
-      child: _BannerCarousel(banners: banners),
+    return SoftReveal(
+      child: banners.isEmpty
+          ? const SizedBox(width: double.infinity)
+          : Padding(
+            padding: const EdgeInsets.only(top: 18),
+            child: _BannerCarousel(banners: banners),
+          ),
     );
   }
 }
@@ -672,14 +742,14 @@ class _BannerCarouselState extends ConsumerState<_BannerCarousel> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: SizedBox(
-        height: 160,
+        height: math.max(160, 60 + MediaQuery.textScalerOf(context).scale(100)),
         child: Listener(
           // Hold auto-advance while a finger is on the carousel.
           onPointerDown: (_) => _held = true,
           onPointerUp: (_) => _held = false,
           onPointerCancel: (_) => _held = false,
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(radiusBlock),
             child: Stack(
               children: [
                 PageView.builder(

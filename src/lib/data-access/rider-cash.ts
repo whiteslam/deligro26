@@ -2,6 +2,7 @@ import "server-only";
 import { raiseEventAlert } from "@/lib/ops/alerts/engine";
 import { alertFor } from "@/lib/ops/alerts/evaluate";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { loadCashDays } from "@/lib/data-access/cash-days";
 import { readAllRows, readInChunks } from "@/lib/data-access/read-all";
 import { isMissingColumn, isMissingTable } from "@/lib/data-access/schema-probe";
 import { removedStaffIds } from "@/lib/data-access/staff-removed";
@@ -729,12 +730,12 @@ export async function raiseCashDispute(
  */
 async function alertCashDispute(driverId: string, day: string): Promise<void> {
   const supabase = createAdminClient();
-  const [{ data: rec }, { data: zone }, { data: rider }] = await Promise.all([
-    supabase.rpc("ops_cash_reconciliation", { p_zone_ids: null, p_from: day, p_to: day, p_rider: driverId }),
+  const [{ riders: [row] }, { data: zone }, { data: rider }] = await Promise.all([
+    // The alert goes out even when the figures can't be read.
+    loadCashDays({ zoneIds: null, from: day, to: day, riderId: driverId }).catch(() => ({ riders: [] })),
     supabase.from("staff_zones").select("zone_id").eq("user_id", driverId).order("zone_id").limit(1).maybeSingle(),
     supabase.from("profiles").select("full_name").eq("id", driverId).maybeSingle(),
   ]);
-  const row = ((rec as { riders?: { collected: number; deposited: number }[] } | null)?.riders ?? [])[0];
   await raiseEventAlert(alertFor.cash({
     zoneId: (zone as { zone_id: string } | null)?.zone_id ?? null,
     riderId: driverId,
@@ -742,6 +743,7 @@ async function alertCashDispute(driverId: string, day: string): Promise<void> {
     day,
     collected: Number(row?.collected ?? 0),
     deposited: Number(row?.deposited ?? 0),
+    pending: row?.pending ?? 0,
     disputed: true,
     hoursSinceDayEnd: 0,
   }, 0, 0));
@@ -838,9 +840,9 @@ function isMissingFunction(error: { code?: string; message?: string }): boolean 
  * replayed or concurrent confirm finds the row decided. So when a manager and the
  * owner both act, the first wins and the second is told who got there first.
  *
- * A handover already written by hand for that rider on the deposit's day is
- * refused (`manual_handover_exists`): confirming would count the same cash
- * twice. Dispute the deposit, or check the cash ledger.
+ * When cash was already written down by hand for that rider on the deposit's day,
+ * a deposit of more than the rider still holds is refused (`manual_handover_exists`):
+ * confirming would count the same cash twice (0213). Dispute it instead.
  *
  * Authorization is the caller's (`requireRole(["manager", "admin"])`); the
  * function re-checks that `actor` is a manager or admin profile.
@@ -992,7 +994,8 @@ export interface QueuedDeposit {
   depositDay: string;
   /**
    * Rupees already recorded by hand (not through a deposit) as handed over by
-   * this rider on `depositDay`. Above zero, confirming is refused
+   * this rider on `depositDay`. Above zero, confirming more than
+   * the rider still holds is refused
    * (`manual_handover_exists`): the same cash would count twice.
    */
   manualHandoverOnDay: number;

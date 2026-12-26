@@ -219,9 +219,9 @@ for (const [key, w] of Object.entries(CUSTOMER_WIRING)) {
   check(`${key} is hidden in the app`, missingApp.length === 0, missingApp.join(", "));
   if (w.sql) check(`${key} holds in the database (0201)`, sql0201.includes(`'${key}'`));
 }
-// Looks, not features: there is no action for the server to refuse, and the Flutter
-// app has no themes yet, which each switch says. Covered by test:home-themes.
-const LOOK_ONLY = ["customer.everyday_theme", "customer.festival_themes"];
+// A look, not a feature: there is no action for the server to refuse, and the Flutter
+// app has no Everyday theme, which the switch says. Covered by test:home-themes.
+const LOOK_ONLY = ["customer.everyday_theme"];
 for (const key of LOOK_ONLY) {
   check(`${key} is read by Home, and says it is website only`,
     src("src/app/(customer)/page.tsx").includes(`customerFeatureOn("${key}")`) &&
@@ -234,7 +234,7 @@ check("both profile routes check the customer switch",
 check("/api/me sends the switches, to a guest too",
   /role: null, features/.test(src("src/app/api/me/route.ts")) && /accountStatus, features/.test(src("src/app/api/me/route.ts")));
 check("the app re-reads them on resume",
-  /AppLifecycleState\.resumed\) _reloadFeatures/.test(src("apps/customer/lib/app.dart")));
+  /AppLifecycleState\.resumed\)[\s\S]{0,40}_reloadFeatures\(\)/.test(src("apps/customer/lib/app.dart")));
 check("createOrder refuses, after the replay check and before anything is written", (() => {
   const s = src("src/lib/data-access/orders.ts");
   const replay = s.indexOf("A replay of an already-placed order");
@@ -289,7 +289,7 @@ check("...and in the Partner app", /state\.canEdit && state\.canOpenClose/.test(
 check("vendor.reject_orders reads the order's own shop", /isFeatureOn\("vendor\.reject_orders", shopId\)/.test(src("src/app/api/orders/[id]/status/route.ts")));
 check("vendor.menu_edit also stops a sheet", src("src/app/api/vendor/menu/bulk/route.ts").includes('"vendor.menu_edit"'));
 check("vendor.earnings zeroes the dashboard's sales", /opts\.includeMoney \? sales/.test(src("src/lib/data-access/vendor-dashboard.ts")));
-check("...and the Partner app hides the tiles", src("apps/vendor/lib/features/home/home_screen.dart").includes("if (earningsOn) _Tile("));
+check("...and the Partner app hides the tiles", /if \(earningsOn\)\s*_Tile\(/.test(src("apps/vendor/lib/features/home/home_screen.dart")));
 check("vendor.reports hides the website's charts and export", src("src/components/vendor/vendor-earnings-charts.tsx").includes('useFeature("vendor.reports")'));
 check("manager.call_customer strips the rider's number: live", /canCall \? r : \{ \.\.\.r, phone: null \}/.test(src("src/app/api/manager/live/route.ts")));
 check("...order detail", /manager\.call_customer"\] !== true[\s\S]{0,120}phone: null/.test(src("src/lib/ops/order-detail.ts")));
@@ -310,7 +310,7 @@ console.log("\nCustomer switches where they are used\n");
 const customerGuard = src("src/lib/features/guards.server.ts").split("export async function customerFeatures")[1]?.split("\n}")[0] ?? "";
 check("an admin shopping follows the for-everyone switch", customerGuard.includes('profile?.role === "admin" ? null') && !customerGuard.includes("allOn"));
 check("an open website re-reads its switches", src("src/components/features/customer-features-provider.tsx").includes('fetch("/api/me"'));
-check("a hidden tip is never in the website's total", src("src/components/checkout/checkout-view.tsx").includes("computeChargesWith(config, subtotal, canTip ? tip : 0)"));
+check("a hidden tip is never in the website's total", src("src/components/checkout/checkout-view.tsx").includes("computeChargesWith(config, subtotal, canTip ? tip : 0, "));
 
 // Admin → App features.
 console.log("\nThe admin page\n");

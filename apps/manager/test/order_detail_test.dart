@@ -160,6 +160,72 @@ void main() {
     expect(call.action.reason, 'Shop closed early');
   });
 
+  testWidgets('Cancel is refused, with the reason, once the customer has paid cash', (tester) async {
+    final fake = await _screen(
+      tester,
+      repo: FakeOrdersRepository(
+        detail: _detail(edit: (j) => {...j, 'money': {...j['money'] as Map, 'cashRecorded': 209}}),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('action-cancel')));
+    await _settle(tester);
+    expect(find.byKey(const Key('cancel-refused')), findsOneWidget);
+    expect(find.textContaining('The rider has collected ₹209 in cash'), findsOneWidget);
+    expect(find.byKey(const Key('reason-field')), findsNothing);
+    await tester.tap(find.text('OK'));
+    await _settle(tester);
+    expect(fake.actCalls, isEmpty);
+  });
+
+  group('marking an item unavailable says what happened to the bill', () {
+    Future<void> mark(WidgetTester tester, ActionOutcome? answer, String expected) async {
+      // The saved order allows no correction and has no item ids, so neither would be offered.
+      final repo = FakeOrdersRepository(
+        detail: _detail(edit: (j) => {
+              ...j,
+              'allowed': {...(j['allowed'] as Map), 'correct': true},
+              'items': [
+                for (final (n, i) in (j['items'] as List).indexed) {...i as Map, 'id': 'item-$n'},
+              ],
+            }),
+      );
+      if (answer != null) repo.outcomes.add(answer);
+      await _screen(tester, repo: repo);
+      await tester.tap(find.byKey(const Key('action-correct')));
+      await _settle(tester);
+      await tester.tap(find.text('Mark an item unavailable'));
+      await _settle(tester);
+      await tester.tap(find.textContaining(' × ₹').last);
+      await _settle(tester);
+      await tester.enterText(find.byKey(const Key('reason-field')), 'Ran out');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('reason-submit')));
+      await _settle(tester);
+      expect(find.text(expected), findsOneWidget);
+    }
+
+    testWidgets('unpaid: the new bill and the old one', (tester) =>
+        mark(tester, const ActionDone(null, bill: (from: 220, to: 189)), 'Taken off. The bill is now ₹189, it was ₹220.'));
+    testWidgets('paid: nothing changed', (tester) => mark(tester, null, "Recorded. The bill didn't change."));
+    testWidgets('the only item left: cancel instead', (tester) =>
+        mark(tester, const ActionRefused('last_item'), 'This is the only item left. Cancel the order instead.'));
+  });
+
+  testWidgets('no cash taken, or an older server that does not say: Cancel asks for the reason', (tester) async {
+    for (final cash in [0, null]) {
+      await _screen(
+        tester,
+        repo: FakeOrdersRepository(
+          detail: _detail(edit: (j) => {...j, 'money': {...j['money'] as Map, 'cashRecorded': ?cash}}),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('action-cancel')));
+      await _settle(tester);
+      expect(find.byKey(const Key('reason-field')), findsOneWidget);
+      expect(find.byKey(const Key('cancel-refused')), findsNothing);
+    }
+  });
+
   testWidgets('a quick pick fills the reason', (tester) async {
     final fake = await _screen(tester);
     await tester.tap(find.byKey(const Key('action-cancel')));

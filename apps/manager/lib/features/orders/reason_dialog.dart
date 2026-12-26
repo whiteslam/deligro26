@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
+import '../../widgets/fit.dart';
 
 /// Quick picks for each intervention — one tap fills the reason, and the
 /// manager can still edit it.
@@ -115,11 +116,10 @@ class _ReasonDialogState extends State<_ReasonDialog> {
             if (widget.quickPicks.isNotEmpty) ...[
               Wrap(
                 spacing: 8,
-                runSpacing: 8,
                 children: [
                   for (final p in widget.quickPicks)
                     ActionChip(
-                      label: Text(p),
+                      label: OneLine(p),
                       onPressed: () => setState(() {
                         _text.text = p;
                         _text.selection = TextSelection.collapsed(offset: p.length);
@@ -154,7 +154,7 @@ class _ReasonDialogState extends State<_ReasonDialog> {
         FilledButton(
           key: const Key('reason-submit'),
           onPressed: _ok ? () => Navigator.pop(context, _text.text.trim()) : null,
-          child: Text(widget.submitLabel),
+          child: OneLine(widget.submitLabel),
         ),
       ],
     );
@@ -176,7 +176,7 @@ Future<bool> confirm(
         content: Text(message),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(no)),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(yes)),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: OneLine(yes)),
         ],
       ),
     ) ??

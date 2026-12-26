@@ -11,7 +11,8 @@ import { themeFont } from "@/components/home/theme-font";
 import { BANNER_STYLES, DEFAULT_BANNER_STYLE, drawnStyle, type BannerStyle } from "@/lib/banner-styles";
 import { saveBannerAction, type ActionResult } from "./actions";
 import { LIVE_PLACEMENTS, LIVE_TARGETS, PLACEMENT_LABEL, bannerShowsAnywhere, isLiveTarget } from "@/lib/banner-placements";
-import type { HomeThemeId } from "@/lib/themes/home-theme";
+import { catalogFestival, type PublicFestival } from "@/lib/festival/catalog";
+import { paletteVars } from "@/lib/festival/look";
 import { isoToIstLocal } from "@/lib/utils/ist-time";
 import type { Banner, BannerKind, BannerStatus, BannerTargetType } from "@/types";
 
@@ -47,20 +48,28 @@ function Labeled({
   );
 }
 
+/** New Year's colours stand in for any festival (Developer → Festival themes). */
+const SAMPLE = catalogFestival("new-year");
+const SAMPLE_FESTIVAL: PublicFestival | null = SAMPLE && { ...SAMPLE, id: "preview", startsAt: "", endsAt: "" };
+
 function ThemedPreview({
-  id,
+  festival = null,
   banner,
   className = "",
-}: Readonly<{ id: HomeThemeId; banner: Banner; className?: string }>) {
+}: Readonly<{ festival?: PublicFestival | null; banner: Banner; className?: string }>) {
   return (
-    <div className={`theme-preview overflow-hidden ${themeFont.variable} ${className}`} data-home-theme={id}>
-      <ThemeStage id={id}>
+    <div
+      className={`theme-preview overflow-hidden ${themeFont.variable} ${className}`}
+      data-home-theme={festival ? "festival" : "everyday"}
+      style={festival ? paletteVars(festival.light) : undefined}
+    >
+      <ThemeStage festival={festival}>
         <PromoBannerCarousel
           banners={[banner]}
           placement="preview"
           analytics={false}
-          adTag={id === "everyday" ? "Your Saturday" : "New Year"}
-          adArt={<ThemeSubject id={id} className="absolute inset-0 size-full" />}
+          adTag={festival ? festival.greeting.title : "Your Saturday"}
+          adArt={<ThemeSubject festival={festival} />}
         />
       </ThemeStage>
     </div>
@@ -95,7 +104,7 @@ function StylePicker({
             <span className="block overflow-hidden rounded-[var(--c-r)] ring-2 ring-transparent ring-offset-2 ring-offset-surface peer-checked:ring-accent peer-focus-visible:ring-ink">
               {/* Drawn at a phone's width and scaled down. A picture, not a control. */}
               <span className="banner-style-thumb pointer-events-none block" inert aria-hidden>
-                <ThemedPreview id="newyear" banner={{ ...preview, style: s.id }} />
+                <ThemedPreview banner={{ ...preview, style: s.id }} />
               </span>
             </span>
             <span className="block text-[13px] font-medium text-muted peer-checked:font-semibold peer-checked:text-ink">
@@ -106,14 +115,14 @@ function StylePicker({
       </div>
       <p className="text-xs text-muted">
         {chosen.hint} {needsPhoto ? "Add a photo first: without one it is drawn as Melt in. " : ""}
-        Styles show while a home theme is on.
+        Styles show while the Everyday theme is on (App features), festivals included.
       </p>
     </fieldset>
   );
 }
 
 /**
- * Create/edit a campaign. The right rail previews it plain and in each home theme,
+ * Create/edit a campaign. The right rail previews it plain, in the Everyday theme and on a festival,
  * through the very same `PromoBannerCarousel` the customer sees, so "what you configure" and
  * "what ships" can't drift.
  */
@@ -445,13 +454,13 @@ export function BannerForm({ banner }: Readonly<{ banner?: Banner }>) {
           />
         </div>
         <p className="text-xs text-muted">
-          With both home themes switched off. Sponsored campaigns show the badge
+          With the Everyday theme switched off. Sponsored campaigns show the badge
           automatically.
         </p>
-        {(["everyday", "newyear"] as const).map((id) => (
-          <div key={id} className="space-y-1.5">
-            <p className={labelCls}>{id === "everyday" ? "In the Everyday theme" : "In the New Year theme"}</p>
-            <ThemedPreview id={id} banner={preview} className="rounded-3xl border border-line" />
+        {[null, SAMPLE_FESTIVAL].map((festival) => (
+          <div key={festival?.key ?? "everyday"} className="space-y-1.5">
+            <p className={labelCls}>{festival ? "On a festival (New Year's colours here)" : "In the Everyday theme"}</p>
+            <ThemedPreview festival={festival} banner={preview} className="rounded-3xl border border-line" />
           </div>
         ))}
       </aside>

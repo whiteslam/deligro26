@@ -775,7 +775,7 @@ void main() {
     ) async {
       await _pump(tester, server: _Server());
       await _openSettings(tester);
-      expect(find.text('2.2.2 (7)'), findsOneWidget);
+      expect(find.text('2.5.0 (10)'), findsOneWidget);
       // The rider app is English only: no row to choose the app's words.
       expect(find.textContaining(RegExp('^lang', caseSensitive: false)), findsNothing);
       expect(find.text('English'), findsNothing);
@@ -801,7 +801,7 @@ void main() {
             .last
             .url
             .queryParameters,
-        {'app': 'rider', 'versionCode': '7'},
+        {'app': 'rider', 'versionCode': '10'},
       );
       expect(find.text("You're on the latest version."), findsOneWidget);
     });
@@ -1412,7 +1412,7 @@ void main() {
           'Your phone number',
           'Your name and photo',
           'Delivery records',
-          'Salary and cash records',
+          'Cash and payment records',
           'Your information',
         ]) {
           await tester.ensureVisible(find.text(t));

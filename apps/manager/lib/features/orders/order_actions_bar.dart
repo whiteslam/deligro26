@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/format.dart';
 import '../../models/orders.dart';
 import '../../state/providers.dart';
 import 'order_labels.dart';
@@ -53,6 +54,8 @@ String refusalText(ActionRefused r) => switch (r.code) {
       'already_assigned' => 'A rider is already on this order.',
       'picked_up' => 'The rider has already picked this order up.',
       'terminal' => 'This order is already finished.',
+      'last_item' => 'This is the only item left. Cancel the order instead.',
+      'cash_collected' => "The rider has collected the cash for this order, so it can't be cancelled. There are no refunds.",
       'financially_closed' => "This order's money is settled, so its status can't be corrected.",
       'invalid_transition' => "That change isn't possible from the order's current state.",
       'use_advance' => 'To complete an order use Mark Delivered — it records the cash and closes the delivery.',
@@ -120,14 +123,32 @@ class OrderActionFlows {
     );
   }
 
-  Future<void> cancel() => _withText(
-        title: 'Cancel order',
-        picks: ReasonPicks.cancel,
-        submitLabel: 'Cancel order',
-        message: 'The customer and the shop are told.',
-        build: (r) => Cancel(reason: r),
-        doneText: 'Order cancelled.',
+  /// [cashRecorded]: cash the customer has already handed over. Such an order
+  /// can't be cancelled (rule book: no refunds), and this says why; the server
+  /// refuses it as well.
+  Future<void> cancel({int cashRecorded = 0}) async {
+    if (cashRecorded > 0) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          key: const Key('cancel-refused'),
+          title: const Text("This order can't be cancelled"),
+          content: Text('The rider has collected ${rupees(cashRecorded)} in cash for it, and there are no refunds. '
+              'If the food arrived, mark the order delivered.'),
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        ),
       );
+      return;
+    }
+    await _withText(
+      title: 'Cancel order',
+      picks: ReasonPicks.cancel,
+      submitLabel: 'Cancel order',
+      message: 'The customer and the shop are told.',
+      build: (r) => Cancel(reason: r),
+      doneText: 'Order cancelled.',
+    );
+  }
 
   /// Assign a rider to an order without one, or [reassign] it. After pickup
   /// the manager must confirm the hand-over first. A rider the picker marks
@@ -188,7 +209,7 @@ class OrderActionFlows {
     final kind = await pickOne<CorrectionKind>(context, title: 'Correct', options: [
       (CorrectionKind.status, 'Order status', 'Move it back or forward to where it really is'),
       (CorrectionKind.deliveryStatus, 'Delivery status', 'Fix where the delivery really is'),
-      if (hasItemIds) (CorrectionKind.itemUnavailable, 'Mark an item unavailable', 'Recorded on the order. The bill doesn\'t change.'),
+      if (hasItemIds) (CorrectionKind.itemUnavailable, 'Mark an item unavailable', 'Takes it off the bill if the order is cash and not paid yet. A paid or delivered order keeps its bill.'),
       (CorrectionKind.addressNote, 'Delivery note for the rider', 'A gate code or landmark the customer gave'),
     ]);
     if (kind == null || !context.mounted) return;
@@ -230,7 +251,8 @@ class OrderActionFlows {
       title: 'Why correct it?',
       picks: ReasonPicks.correct,
       build: (r) => Correct(kind: kind, toStatus: toStatus, itemId: itemId, note: note, reason: r),
-      doneText: 'Corrected.',
+      // When the item came off the bill, the server's answer says so instead.
+      doneText: kind == CorrectionKind.itemUnavailable ? "Recorded. The bill didn't change." : 'Corrected.',
     );
   }
 
@@ -300,8 +322,10 @@ class OrderActionFlows {
     try {
       final out = await send(action);
       switch (out) {
-        case ActionDone(:final ticket):
-          say(ticket == null ? doneText : '$doneText Ticket #${ticket.number}.');
+        case ActionDone(:final ticket, :final bill):
+          say(bill != null
+              ? 'Taken off. The bill is now ${rupees(bill.to)}, it was ${rupees(bill.from)}.'
+              : ticket == null ? doneText : '$doneText Ticket #${ticket.number}.');
           afterDone?.call();
         case ActionRefused():
           // A complaint about the text is shown in the reopened dialog.
@@ -344,8 +368,9 @@ class OrderActionsBar extends StatelessWidget {
     final riderName = order.delivery?.rider?.name ?? order.summary.rider?.name;
     final legStatus = order.delivery?.status ?? order.summary.deliveryStatus;
     final newLeg = legStatus == DeliveryStatus.failed || legStatus == DeliveryStatus.cancelled;
-    // Every button the same: one height, one text size, and room for the words
-    // at half a small phone's width (longer ones wrap).
+    // Every button the same: one height, and one line of words, a little smaller
+    // where half a small phone is too narrow for large text.
+    Widget words(String label) => FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1));
     ButtonStyle even(ButtonStyle base) => base.copyWith(
           minimumSize: const WidgetStatePropertyAll(Size(48, 52)),
           padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10, vertical: 8)),
@@ -357,7 +382,7 @@ class OrderActionsBar extends StatelessWidget {
           key: Key('action-$key'),
           onPressed: onTap,
           icon: Icon(icon, size: 18),
-          label: Text(label, textAlign: TextAlign.center),
+          label: words(label),
           style: even(danger
               ? OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error)
               : const ButtonStyle()),
@@ -368,7 +393,7 @@ class OrderActionsBar extends StatelessWidget {
           key: const Key('action-advance'),
           onPressed: () => flows.advance(order.summary.status),
           icon: const Icon(Icons.arrow_forward, size: 18),
-          label: Text(advanceLabel(a.advance!), textAlign: TextAlign.center),
+          label: words(advanceLabel(a.advance!)),
           style: even(const ButtonStyle()),
         ),
       if (a.assign)
@@ -380,7 +405,8 @@ class OrderActionsBar extends StatelessWidget {
       if (a.escalate) outlined('escalate', Icons.priority_high, 'Escalate', flows.escalate),
       if (a.correct) outlined('correct', Icons.edit_note, 'Correct', () => flows.correct(order)),
       if (a.note) outlined('note', Icons.sticky_note_2_outlined, 'Add note', flows.note),
-      if (a.cancel) outlined('cancel', Icons.close, 'Cancel order', flows.cancel, danger: true),
+      if (a.cancel) outlined('cancel', Icons.close, 'Cancel order',
+            () => flows.cancel(cashRecorded: order.money.cashRecorded), danger: true),
     ];
     final alone = buttons.length.isOdd ? 1 : 0;
     return Column(

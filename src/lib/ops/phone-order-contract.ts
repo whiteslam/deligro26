@@ -24,6 +24,11 @@ export function parsePhoneOrderBody(
   if (!shop) return { ok: false, field: "shop" };
   const address = text("address", 500);
   if (!address) return { ok: false, field: "address" };
+  // Inside the delivery area or not is the desk's to say; this is only "is it a place".
+  const { lat, lng } = (body?.pin ?? {}) as { lat?: unknown; lng?: unknown };
+  if (typeof lat !== "number" || typeof lng !== "number" || !(Math.abs(lat) <= 90) || !(Math.abs(lng) <= 180)) {
+    return { ok: false, field: "pin" };
+  }
   if (!optional("customerName", 80)) return { ok: false, field: "customerName" };
   // Longer than the desk's own 300 so that limit answers in its own words.
   if (!optional("note", 1000)) return { ok: false, field: "note" };
@@ -46,7 +51,7 @@ export function parsePhoneOrderBody(
       phone,
       restaurantSlug: shop,
       lines,
-      address: { label: "Phone order", line: address },
+      address: { label: "Phone order", line: address, lat, lng },
       customerName: text("customerName", 80) ?? undefined,
       note: text("note", 1000) ?? undefined,
       clientActionId,

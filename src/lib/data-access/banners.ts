@@ -59,14 +59,14 @@ interface BannerRow {
   clicks: number | null;
   conversions: number | null;
   orders_count: number | null;
-  /** Absent before migration 0210. */
+  /** Absent before migration 0219. */
   style?: string | null;
 }
 
 const STYLE_COLUMN = "banners.style";
 
 /**
- * Read banners with their style, or without it where 0210 isn't applied. The retry must
+ * Read banners with their style, or without it where 0219 isn't applied. The retry must
  * come before `isMissingTable`, which also matches "column … does not exist": taking that
  * for a missing table would put the demo banners on the live home page.
  */
@@ -93,7 +93,7 @@ export class BannerStyleNotMigratedError extends Error {
 }
 
 /**
- * Write a banner row, leaving the style out where 0210 isn't applied. Only the default
+ * Write a banner row, leaving the style out where 0219 isn't applied. Only the default
  * may be left out: dropping a style someone chose would look like a save that worked.
  */
 async function writeWithStyle<R extends { error: { code?: string } | null }>(

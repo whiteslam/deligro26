@@ -13,6 +13,7 @@ import {
   lookupCaller,
   placePhoneOrder,
   phoneOrderErrorCode,
+  phoneOrderErrorDetail,
   type CallerLookup,
   type PhoneOrderInput,
   type ShopMenu,
@@ -122,7 +123,7 @@ export async function placePhoneOrderAction(
     };
   } catch (err) {
     const code = phoneOrderErrorCode(err);
-    if (code) return { ok: false, error: PHONE_ORDER_MESSAGES[code] };
+    if (code) return { ok: false, error: phoneOrderErrorDetail(err) ?? PHONE_ORDER_MESSAGES[code] };
     return { ok: false, error: "That didn't go through. Nothing was saved." };
   }
 }

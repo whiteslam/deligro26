@@ -339,8 +339,8 @@ export function VendorEarningsCharts({
         title="Earnings"
         subtitle={
           restaurantName
-            ? `${restaurantName} · revenue, fees & top dishes.`
-            : "Revenue, fees & top dishes."
+            ? `${restaurantName} · revenue is the full bill, with delivery and tax.`
+            : "Revenue is the full bill, with delivery and tax."
         }
         action={
           <div className="text-right">
@@ -398,12 +398,12 @@ export function VendorEarningsCharts({
         <VendorMetricCard
           label={stats.rangeLabel}
           value={formatINR(stats.periodRevenue)}
-          hint={`${stats.periodOrders} orders`}
+          hint={`${stats.periodOrders} orders, full bill`}
         />
         <VendorMetricCard
           label="Today"
           value={formatINR(stats.todayRevenue)}
-          hint={`${stats.todayOrders} orders`}
+          hint={`${stats.todayOrders} orders, full bill`}
         />
         <VendorMetricCard
           label="Avg order"
@@ -412,7 +412,7 @@ export function VendorEarningsCharts({
         <VendorMetricCard
           label="Lifetime delivered"
           value={formatINR(stats.lifetimeTotal)}
-          hint={`${stats.lifetimeOrders} orders`}
+          hint={`${stats.lifetimeOrders} orders, full bill`}
         />
       </div>
 
@@ -434,7 +434,7 @@ export function VendorEarningsCharts({
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
                   data={stats.series}
-                  margin={{ top: 8, right: 8, left: -8, bottom: 0 }}
+                  margin={{ top: 8, right: 8, left: 2, bottom: 0 }}
                 >
                   <defs>
                     <linearGradient
@@ -470,7 +470,7 @@ export function VendorEarningsCharts({
                     tickLine={false}
                     width={40}
                     tickFormatter={(v) =>
-                      v >= 1000 ? `${Math.round(v / 1000)}k` : String(v)
+                      v >= 1000 ? `${Math.round(v / 100) / 10}k` : String(v)
                     }
                   />
                   <Tooltip
@@ -752,7 +752,7 @@ export function VendorEarningsCharts({
         title="Settlement estimate"
         subtitle={
           settlement
-            ? `Delivered and not yet paid out, in ${stats.rangeLabel.toLowerCase()}`
+            ? `By the day it was delivered, not yet paid out, ${stats.rangeLabel.toLowerCase()}`
             : "Payout terms could not be read"
         }
         action={<IndianRupee className="size-4 text-muted" />}

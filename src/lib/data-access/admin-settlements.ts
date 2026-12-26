@@ -4,20 +4,23 @@ import { deferNotify } from "@/lib/notifications/defer";
 import { notifyShop } from "@/lib/notifications/notify-user";
 import { shortOrderId } from "@/lib/utils/order-map";
 import { addIstDays, istDateKey, startOfIstDay } from "@/lib/utils/ist-time";
-import { readAllRows, readInChunks } from "@/lib/data-access/read-all";
+import { READ_PAGE, readAllRows, readInChunks } from "@/lib/data-access/read-all";
 import { pageCountOf } from "@/lib/utils/paging";
 import {
+  appliedTerms,
   breakdownOrder,
   checkTotals,
   correctionDelta,
   oldCashRuleShortfall,
   platformHeldPayment,
   sumSettlementTotals,
+  withStoredAmounts,
   type OrderLineItem,
   type SettlementDiscountFunding,
   type SettlementOrderBreakdown,
   type SettlementPaymentMethod,
   type SettlementPaymentStatus,
+  type StoredLineAmounts,
   type VendorSettlementEstimate,
 } from "@/lib/settlements/math";
 import {
@@ -284,6 +287,34 @@ async function selectOptional(
   return asRows(retry.data);
 }
 
+/**
+ * Every page of a read, past PostgREST's silent 1000-row cap. A missed row here
+ * is a wrong payment, so every list that is added up goes through this. The
+ * query must carry a total order (end it on a unique column).
+ */
+async function everyPage(
+  read: (from: number, to: number) => Promise<Row[]>
+): Promise<Row[]> {
+  const rows: Row[] = [];
+  for (let from = 0; ; from += READ_PAGE) {
+    const batch = await read(from, from + READ_PAGE - 1);
+    for (const row of batch) rows.push(row);
+    if (batch.length < READ_PAGE) return rows;
+  }
+}
+
+/** Rows belonging to these ids: ids in chunks (they travel in the URL), each chunk in pages. */
+async function rowsForIds<T>(
+  ids: readonly string[],
+  read: (chunk: string[], from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>
+): Promise<{ data: T[]; error: unknown }> {
+  return readInChunks<T>(ids, (chunk) =>
+    readAllRows<T>(
+      (from, to) => read(chunk, from, to) as PromiseLike<{ data: T[] | null; error: unknown }>
+    )
+  );
+}
+
 /** `, <cols>` for a select that asks for the optional columns, "" for one that does not. */
 function extraCols(withExtras: boolean, cols: string): string {
   return withExtras ? `, ${cols}` : "";
@@ -294,6 +325,27 @@ function asRows(data: unknown): Row[] {
   return (Array.isArray(data) ? data : [data]) as Row[];
 }
 
+interface DeliveryTime {
+  delivered_at: string | null;
+}
+
+/**
+ * When an order counts for settlements: the moment it was delivered (rule book,
+ * 2026-12-23). An order placed on Sunday night and delivered on Monday is Monday's. The
+ * placed time stands in only where no delivery time was ever recorded.
+ */
+function settledTime(o: { created_at: string; deliveries?: DeliveryTime | DeliveryTime[] | null }): string {
+  const d = Array.isArray(o.deliveries) ? o.deliveries[0] : o.deliveries;
+  return d?.delivered_at ?? o.created_at;
+}
+
+/** Oldest delivery first; the id settles ties, so two reads give one order. */
+function bySettledTime(a: OrderTime, b: OrderTime): number {
+  return Date.parse(settledTime(a)) - Date.parse(settledTime(b)) || (a.id < b.id ? -1 : 1);
+}
+
+type OrderTime = Pick<OrderRow, "id" | "created_at" | "deliveries">;
+
 interface OrderRow {
   id: string;
   total: number;
@@ -302,6 +354,8 @@ interface OrderRow {
   tip: number | null;
   status: string;
   created_at: string;
+  /** One delivery per order. */
+  deliveries?: DeliveryTime | DeliveryTime[] | null;
   payment_method?: string | null;
   payment_status?: string | null;
   /** 0031 / 0041. Absent on a database that predates them. */
@@ -407,15 +461,21 @@ async function loadOrderItems(
   const map = new Map<string, OrderLineItem[]>();
   if (orderIds.length === 0) return map;
   const supabase = createAdminClient();
-  const { data, error } = await supabase
-    .from("order_items")
-    .select("order_id, name, qty")
-    .in("order_id", orderIds);
+  const { data, error } = await rowsForIds<{ order_id: string; name: string | null; qty: number | null }>(
+    orderIds,
+    (chunk, from, to) =>
+      supabase
+        .from("order_items")
+        .select("order_id, name, qty")
+        .in("order_id", chunk)
+        .order("id", { ascending: true })
+        .range(from, to)
+  );
   // A payout table without dish names is degraded, not broken — never take the
   // settlement down over the decorative half of a row.
   if (error) return map;
-  for (const row of data ?? []) {
-    const id = row.order_id as string;
+  for (const row of data) {
+    const id = row.order_id;
     const list = map.get(id) ?? [];
     list.push({ name: String(row.name ?? "").trim() || "Item", qty: Number(row.qty ?? 1) });
     map.set(id, list);
@@ -429,14 +489,20 @@ async function loadApprovedRefunds(
   const map = new Map<string, number>();
   if (orderIds.length === 0) return map;
   const supabase = createAdminClient();
-  const { data, error } = await supabase
-    .from("refunds")
-    .select("order_id, amount")
-    .in("order_id", orderIds)
-    .eq("status", "approved");
+  const { data, error } = await rowsForIds<{ order_id: string; amount: number | null }>(
+    orderIds,
+    (chunk, from, to) =>
+      supabase
+        .from("refunds")
+        .select("order_id, amount")
+        .in("order_id", chunk)
+        .eq("status", "approved")
+        .order("id", { ascending: true })
+        .range(from, to)
+  );
   if (error) throw error;
-  for (const row of data ?? []) {
-    const id = row.order_id as string;
+  for (const row of data) {
+    const id = row.order_id;
     map.set(id, (map.get(id) ?? 0) + Number(row.amount ?? 0));
   }
   return map;
@@ -454,13 +520,17 @@ async function alreadySettledOrderIds(
   restaurantId: string
 ): Promise<Set<string>> {
   const supabase = createAdminClient();
-  const { data: settlements, error: sErr } = await supabase
-    .from("vendor_settlements")
-    .select("id")
-    .eq("restaurant_id", restaurantId)
-    .neq("status", "void");
+  const { data: settlements, error: sErr } = await readAllRows<{ id: string }>((from, to) =>
+    supabase
+      .from("vendor_settlements")
+      .select("id")
+      .eq("restaurant_id", restaurantId)
+      .neq("status", "void")
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (sErr) throw sErr;
-  const ids = (settlements ?? []).map((s) => s.id as string);
+  const ids = settlements.map((s) => s.id);
   if (ids.length === 0) return new Set();
 
   return new Set((await settlementLines(ids)).map((l) => l.order_id));
@@ -472,18 +542,49 @@ async function alreadySettledOrderIds(
  */
 async function settlementLines(settlementIds: string[]): Promise<{ order_id: string; settlement_id: string }[]> {
   const supabase = createAdminClient();
-  const { data, error } = await readInChunks<{ order_id: string; settlement_id: string }>(settlementIds, async (chunk) =>
-    readAllRows<{ order_id: string; settlement_id: string }>((from, to) =>
+  const { data, error } = await rowsForIds<{ order_id: string; settlement_id: string }>(
+    settlementIds,
+    (chunk, from, to) =>
       supabase
         .from("vendor_settlement_orders")
         .select("order_id, settlement_id")
         .in("settlement_id", chunk)
         .order("order_id", { ascending: true })
-        .range(from, to) as unknown as PromiseLike<{ data: { order_id: string; settlement_id: string }[] | null; error: unknown }>
-    )
+        .range(from, to)
   );
   if (error) throw error;
   return data;
+}
+
+/** order id → the shop's amounts as its settlement line stored them. */
+async function storedAmounts(
+  settlementIds: string[]
+): Promise<Map<string, StoredLineAmounts>> {
+  const supabase = createAdminClient();
+  const rows = await selectOptional(LINE_EXTRAS, (extras) =>
+    rowsForIds<Row>(settlementIds, (chunk, from, to) =>
+      supabase
+        .from("vendor_settlement_orders")
+        .select(
+          `order_id, food_gross, commission, vendor_net${extraCols(extras, "commission_gst, other_charges")}`
+        )
+        .in("settlement_id", chunk)
+        .order("order_id", { ascending: true })
+        .range(from, to)
+    ) as Promise<PgResult>
+  );
+  return new Map(
+    rows.map((l) => [
+      l.order_id as string,
+      {
+        foodGross: Number(l.food_gross) || 0,
+        commission: Number(l.commission) || 0,
+        commissionGst: Number(l.commission_gst ?? 0) || 0,
+        otherCharges: Number(l.other_charges ?? 0) || 0,
+        vendorNet: Number(l.vendor_net) || 0,
+      },
+    ])
+  );
 }
 
 /** Turn a delivered order row into a priced settlement line. */
@@ -517,12 +618,12 @@ function lineFor(
     ...bd,
     paymentMethod,
     paymentStatus,
-    deliveredAt: o.created_at,
+    deliveredAt: settledTime(o),
   };
 }
 
 const ORDER_BASE_SELECT =
-  "id, total, delivery_fee, tax_amount, tip, status, created_at";
+  "id, total, delivery_fee, tax_amount, tip, status, created_at, deliveries(delivered_at)";
 /** 0025 added the payment split; a database without it prices every order as COD. */
 const ORDER_PAY_COLUMNS = "orders.payment_method";
 /**
@@ -590,6 +691,49 @@ async function selectOrders(
 }
 
 /**
+ * A shop's delivered orders with their settlement time in [from, to), oldest first: the one
+ * definition of "the orders of that week" for previews, statements, estimates and the
+ * order list. `select` reads one column list, so each caller says how much it needs.
+ *
+ * Two reads, because PostgREST can't filter on "delivered at, else placed at": the orders
+ * delivered in the window, and those placed in it that have no delivery time.
+ */
+async function deliveredOrders<T extends OrderTime>(
+  restaurantId: string,
+  window: { from?: Date | null; to?: Date | null },
+  read: (run: (cols: string) => PromiseLike<PgResult>) => Promise<Row[]>
+): Promise<T[]> {
+  const supabase = createAdminClient();
+  const from = window.from?.toISOString();
+  const to = window.to?.toISOString();
+  const pages = (byDelivery: boolean) =>
+    everyPage((start, end) =>
+      read((cols) => {
+        let query = supabase
+          .from("orders")
+          .select(byDelivery ? cols.replace("deliveries(", "deliveries!inner(") : cols)
+          .eq("restaurant_id", restaurantId)
+          .eq("status", "delivered");
+        const column = byDelivery ? "deliveries.delivered_at" : "created_at";
+        if (from) query = query.gte(column, from);
+        if (to) query = query.lt(column, to);
+        return query
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(start, end) as unknown as PromiseLike<PgResult>;
+      })
+    ) as unknown as Promise<T[]>;
+
+  if (!from && !to) return (await pages(false)).sort(bySettledTime);
+  const [delivered, placed] = await Promise.all([pages(true), pages(false)]);
+  const untimed = placed.filter((o) => {
+    const d = Array.isArray(o.deliveries) ? o.deliveries[0] : o.deliveries;
+    return !d?.delivered_at;
+  });
+  return [...delivered, ...untimed].sort(bySettledTime);
+}
+
+/**
  * Build a preview for a vendor + IST-inclusive date range (from/to as YYYY-MM-DD).
  * `to` is the last included calendar day; stored period_end is the next midnight.
  */
@@ -615,17 +759,11 @@ export async function previewSettlement(input: {
   if (!rest) return { error: "Restaurant not found." };
   const terms = await termsFor(rest);
 
-  const supabase = createAdminClient();
-  const orders = (await selectOrders((cols) =>
-    supabase
-      .from("orders")
-      .select(cols)
-      .eq("restaurant_id", input.restaurantId)
-      .eq("status", "delivered")
-      .gte("created_at", periodStart.toISOString())
-      .lt("created_at", periodEnd.toISOString())
-      .order("created_at", { ascending: true })
-  )) as unknown as OrderRow[];
+  const orders = await deliveredOrders<OrderRow>(
+    input.restaurantId,
+    { from: periodStart, to: periodEnd },
+    selectOrders
+  );
 
   const settled = await alreadySettledOrderIds(input.restaurantId);
   const eligible = orders.filter((o) => !settled.has(o.id));
@@ -693,16 +831,7 @@ export async function settlementEstimateFor(input: {
   if (!rest) return null;
   const terms = await termsFor(rest);
 
-  const supabase = createAdminClient();
-  const orders = (await selectOrders((cols) =>
-    supabase
-      .from("orders")
-      .select(cols)
-      .eq("restaurant_id", input.restaurantId)
-      .eq("status", "delivered")
-      .gte("created_at", input.from.toISOString())
-      .lt("created_at", input.to.toISOString())
-  )) as unknown as OrderRow[];
+  const orders = await deliveredOrders<OrderRow>(input.restaurantId, input, selectOrders);
 
   const settled = await alreadySettledOrderIds(input.restaurantId);
   const eligible = orders.filter((o) => !settled.has(o.id));
@@ -947,7 +1076,7 @@ export async function createSettlementDraft(input: {
 const FIRST_ORDER_DAY = "2020-01-01";
 
 /**
- * Everything a shop is owed right now, whatever day it was ordered: the same
+ * Everything a shop is owed right now, whatever day it was delivered: the same
  * arithmetic as a dated preview, and the same figure a statement would hold,
  * including any refund still being recovered. This is the one number the
  * Pay a shop screen leads with.
@@ -1013,6 +1142,11 @@ export interface OrderPayoutPage {
   /** Counted before the status filter, so the tabs always read true. */
   unpaidCount: number;
   paidCount: number;
+  /**
+   * The rate to print above Deligro's cut: today's, or null when an order on
+   * this page was paid at another one and no single rate describes the column.
+   */
+  shownCommissionPct: number | null;
   /** Payments already built for this shop and not sent yet. */
   openDrafts: { id: string; netPayable: number }[];
 }
@@ -1055,18 +1189,10 @@ export async function listOrderPayouts(
   if (filters.toDate && !to) return { error: "Use dates as YYYY-MM-DD." };
 
   const [idRows, membership, drafts] = await Promise.all([
-    readAllRows<{ id: string }>((start, end) => {
-      let query = supabase
-        .from("orders")
-        .select("id")
-        .eq("restaurant_id", restaurantId)
-        .eq("status", "delivered");
-      if (from) query = query.gte("created_at", from.toISOString());
-      if (to) query = query.lt("created_at", addIstDays(to, 1).toISOString());
-      return query
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: false })
-        .range(start, end) as unknown as PromiseLike<{ data: { id: string }[] | null; error: unknown }>;
+    deliveredOrders<OrderTime>(restaurantId, { from, to: to ? addIstDays(to, 1) : null }, async (run) => {
+      const { data, error } = await run("id, created_at, deliveries(delivered_at)");
+      if (error) throw error;
+      return asRows(data);
     }),
     settlementMembership(restaurantId),
     supabase
@@ -1075,10 +1201,9 @@ export async function listOrderPayouts(
       .eq("restaurant_id", restaurantId)
       .eq("status", "draft"),
   ]);
-  if (idRows.error) throw idRows.error;
   if (drafts.error) throw drafts.error;
 
-  const allIds = idRows.data.map((r) => r.id);
+  const allIds = idRows.map((r) => r.id).reverse();
   const unpaidIds = allIds.filter((id) => !membership.has(id));
   const paidCount = allIds.length - unpaidIds.length;
   const wanted =
@@ -1098,9 +1223,7 @@ export async function listOrderPayouts(
           .from("orders")
           .select(cols)
           .in("id", pageIds)
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: false })
-      )) as unknown as OrderRow[])
+      )) as unknown as OrderRow[]).sort((a, b) => bySettledTime(b, a))
     : [];
   const [refunds, items] = await Promise.all([
     loadApprovedRefunds(rows.map((o) => o.id)),
@@ -1109,8 +1232,9 @@ export async function listOrderPayouts(
 
   const priced: OrderPayoutRow[] = rows.map((o) => {
     const m = membership.get(o.id) ?? null;
+    const line = lineFor(o, terms, refunds, items);
     return {
-      ...lineFor(o, terms, refunds, items),
+      ...(m?.stored ? withStoredAmounts(line, m.stored) : line),
       paid: m !== null,
       settlementId: m?.settlementId ?? null,
       settlementKind: m?.kind ?? null,
@@ -1131,6 +1255,9 @@ export async function listOrderPayouts(
     shownTotal: wanted.length,
     unpaidCount: unpaidIds.length,
     paidCount,
+    shownCommissionPct: priced.every((l, i) => l.commission === lineFor(rows[i], terms, refunds).commission)
+      ? terms.commissionPct
+      : null,
     openDrafts: (drafts.data ?? []).map((d) => ({
       id: d.id as string,
       netPayable: Number(d.net_payable) || 0,
@@ -1144,6 +1271,8 @@ interface Membership {
   status: SettlementStatus;
   paidAt: string | null;
   paymentRef: string | null;
+  /** What the shop was paid for this order. Only once the settlement is paid. */
+  stored?: StoredLineAmounts;
 }
 
 /** order_id → the live settlement holding it. Voided ones have no lines. */
@@ -1153,12 +1282,16 @@ async function settlementMembership(
   const supabase = createAdminClient();
   const map = new Map<string, Membership>();
 
-  const headers = await selectOptional(HEADER_EXTRAS, (extras) =>
-    supabase
-      .from("vendor_settlements")
-      .select(`id, status, paid_at, payment_ref${extras ? ", kind" : ""}`)
-      .eq("restaurant_id", restaurantId)
-      .neq("status", "void")
+  const headers = await everyPage((from, to) =>
+    selectOptional(HEADER_EXTRAS, (extras) =>
+      supabase
+        .from("vendor_settlements")
+        .select(`id, status, paid_at, payment_ref${extras ? ", kind" : ""}`)
+        .eq("restaurant_id", restaurantId)
+        .neq("status", "void")
+        .order("id", { ascending: true })
+        .range(from, to)
+    )
   );
 
   const byId = new Map<string, Membership>();
@@ -1173,10 +1306,14 @@ async function settlementMembership(
   }
   if (byId.size === 0) return map;
 
-  const lines = await settlementLines([...byId.keys()]);
+  const paidIds = [...byId.values()].filter((m) => m.status === "paid").map((m) => m.settlementId);
+  const [lines, stored] = await Promise.all([
+    settlementLines([...byId.keys()]),
+    storedAmounts(paidIds),
+  ]);
   for (const l of lines) {
     const m = byId.get(l.settlement_id);
-    if (m) map.set(l.order_id, m);
+    if (m) map.set(l.order_id, { ...m, stored: stored.get(l.order_id) });
   }
   return map;
 }
@@ -1227,7 +1364,7 @@ export async function createInstantDraft(input: {
 
   // The period of a one-order payout is that order's own IST day, so the
   // statement reads as a date rather than as an empty range.
-  const dayStart = startOfIstDay(new Date(row.created_at));
+  const dayStart = startOfIstDay(new Date(line.deliveredAt));
   const dayEnd = addIstDays(dayStart, 1);
 
   return writeSettlement({
@@ -1350,13 +1487,17 @@ async function allOutstandingCorrections(): Promise<Map<string, number>> {
   if (columnKnownMissing(CORRECTIONS_TABLE)) return totals;
 
   const supabase = createAdminClient();
-  const { data, error } = await supabase
-    .from("settlement_corrections")
-    .select("restaurant_id, amount")
-    .eq("status", "outstanding");
+  const { data, error } = await readAllRows<{ restaurant_id: string; amount: number }>((from, to) =>
+    supabase
+      .from("settlement_corrections")
+      .select("restaurant_id, amount")
+      .eq("status", "outstanding")
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
 
   if (error) {
-    if (isMissingTable(error)) {
+    if (isMissingTable(error as PgResult["error"])) {
       rememberColumn(CORRECTIONS_TABLE, false);
       return totals;
     }
@@ -1364,8 +1505,8 @@ async function allOutstandingCorrections(): Promise<Map<string, number>> {
   }
   rememberColumn(CORRECTIONS_TABLE, true);
 
-  for (const row of data ?? []) {
-    const id = row.restaurant_id as string;
+  for (const row of data) {
+    const id = row.restaurant_id;
     totals.set(id, (totals.get(id) ?? 0) + Number(row.amount));
   }
   return totals;
@@ -1377,14 +1518,18 @@ async function outstandingCorrectionsFor(
   if (columnKnownMissing(CORRECTIONS_TABLE)) return { total: 0, ids: [] };
 
   const supabase = createAdminClient();
-  const { data, error } = await supabase
-    .from("settlement_corrections")
-    .select("id, amount")
-    .eq("restaurant_id", restaurantId)
-    .eq("status", "outstanding");
+  const { data: rows, error } = await readAllRows<{ id: string; amount: number }>((from, to) =>
+    supabase
+      .from("settlement_corrections")
+      .select("id, amount")
+      .eq("restaurant_id", restaurantId)
+      .eq("status", "outstanding")
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
 
   if (error) {
-    if (isMissingTable(error)) {
+    if (isMissingTable(error as PgResult["error"])) {
       rememberColumn(CORRECTIONS_TABLE, false);
       return { total: 0, ids: [] };
     }
@@ -1392,10 +1537,9 @@ async function outstandingCorrectionsFor(
   }
   rememberColumn(CORRECTIONS_TABLE, true);
 
-  const rows = data ?? [];
   return {
     total: rows.reduce((sum, r) => sum + Number(r.amount), 0),
-    ids: rows.map((r) => r.id as string),
+    ids: rows.map((r) => r.id),
   };
 }
 
@@ -1418,18 +1562,20 @@ async function applyCorrectionsTo(
   // exactly one claims each row, and a short count is a loud error — the
   // caller rolls the header back rather than keep a total that includes a
   // deduction it does not own.
-  const { data, error } = await supabase
-    .from("settlement_corrections")
-    .update({
-      status: "applied",
-      applied_settlement_id: settlementId,
-      applied_at: new Date().toISOString(),
-    })
-    .in("id", correctionIds)
-    .eq("status", "outstanding")
-    .select("id");
+  const { data, error } = await readInChunks<{ id: string }>(correctionIds, (chunk) =>
+    supabase
+      .from("settlement_corrections")
+      .update({
+        status: "applied",
+        applied_settlement_id: settlementId,
+        applied_at: new Date().toISOString(),
+      })
+      .in("id", chunk)
+      .eq("status", "outstanding")
+      .select("id")
+  );
   if (error) throw error;
-  if ((data?.length ?? 0) !== correctionIds.length) {
+  if (data.length !== correctionIds.length) {
     throw new Error("corrections_already_applied");
   }
 }
@@ -1700,6 +1846,22 @@ export async function listSettlements(
   return rows.map(listItemFrom);
 }
 
+/** Everything ever paid to one shop, however many payments that is. */
+export async function paidToShop(restaurantId: string): Promise<number> {
+  if (!UUID_RE.test(restaurantId)) return 0;
+  const { data, error } = await readAllRows<{ net_payable: number | null }>((from, to) =>
+    createAdminClient()
+      .from("vendor_settlements")
+      .select("net_payable")
+      .eq("restaurant_id", restaurantId)
+      .eq("status", "paid")
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if (error) throw error;
+  return data.reduce((sum, s) => sum + (Number(s.net_payable) || 0), 0);
+}
+
 export async function getSettlement(
   id: string
 ): Promise<SettlementDetail | null> {
@@ -1726,6 +1888,7 @@ export async function getSettlement(
 
   const lines = await readSettlementLines(id);
   const header = mapHeader(head, rest.name?.trim() || "Restaurant", lines.length);
+  const applied = appliedTerms(lines, header, terms);
 
   return {
     ...header,
@@ -1733,9 +1896,9 @@ export async function getSettlement(
     createdBy: (head.created_by as string | null) ?? null,
     paidBy: (head.paid_by as string | null) ?? null,
     voidedAt: (head.voided_at as string | null) ?? null,
-    // The rate a vendor is on NOW, for context. The stored rupees above stay
-    // authoritative for this settlement — a rate change never rewrites history.
-    payout: payoutFrom(rest, terms),
+    // The rate this settlement was priced at, worked back from its stored rupees:
+    // printing today's beside them made an old statement look miscalculated.
+    payout: payoutFrom(rest, { ...terms, ...applied }),
     lines,
     mismatch: checkTotals(
       {
@@ -1778,14 +1941,18 @@ async function readSettlementLines(
 ): Promise<SettlementLine[]> {
   const supabase = createAdminClient();
 
-  const rows = await selectOptional(LINE_EXTRAS, (extras) =>
-    supabase
-      .from("vendor_settlement_orders")
-      .select(
-        `${LINE_BASE}${extraCols(extras, LINE_EXTRA_COLS)}, orders(created_at)`
-      )
-      .eq("settlement_id", settlementId)
-      .order("created_at", { ascending: true })
+  const rows = await everyPage((from, to) =>
+    selectOptional(LINE_EXTRAS, (extras) =>
+      supabase
+        .from("vendor_settlement_orders")
+        .select(
+          `${LINE_BASE}${extraCols(extras, LINE_EXTRA_COLS)}, orders(id, created_at, deliveries(delivered_at))`
+        )
+        .eq("settlement_id", settlementId)
+        .order("created_at", { ascending: true })
+        .order("order_id", { ascending: true })
+        .range(from, to)
+    )
   );
 
   // The dish names are read live rather than snapshotted into the settlement
@@ -1797,11 +1964,8 @@ async function readSettlementLines(
   );
 
   return rows.map((l) => {
-    const ord = l.orders as
-      | { created_at: string }
-      | { created_at: string }[]
-      | null;
-    const createdAt = Array.isArray(ord) ? ord[0]?.created_at : ord?.created_at;
+    const joined = l.orders as OrderTime | OrderTime[] | null;
+    const ord = Array.isArray(joined) ? joined[0] : joined;
     const paymentMethod = asMethod(l.payment_method as string | null);
     const paymentStatus = asPayStatus(l.payment_status as string | null);
     const foodGross = Number(l.food_gross) || 0;
@@ -1849,9 +2013,9 @@ async function readSettlementLines(
       paymentMethod,
       paymentStatus,
       remitsVendor: platformHeldPayment(paymentMethod, paymentStatus),
-      deliveredAt: createdAt ?? "",
+      deliveredAt: ord ? settledTime(ord) : "",
     };
-  });
+  }).sort((a, b) => a.deliveredAt.localeCompare(b.deliveredAt));
 }
 
 /**
@@ -1880,18 +2044,21 @@ export async function isDraftStale(settlementId: string): Promise<{ stale: boole
   if (!header) return { stale: false, freshNet: 0 };
   const storedNet = Number(header.net_payable ?? 0);
 
-  const { data: lines, error: linesErr } = await supabase
-    .from("vendor_settlement_orders")
-    .select("order_id, refund_recovered, contribution, vendor_net, payment_method")
-    .eq("settlement_id", settlementId);
-  if (linesErr) throw linesErr;
-  const rows = (lines ?? []) as {
+  const { data: rows, error: linesErr } = await readAllRows<{
     order_id: string;
     refund_recovered: number | null;
     contribution: number | null;
     vendor_net: number | null;
     payment_method: string | null;
-  }[];
+  }>((from, to) =>
+    supabase
+      .from("vendor_settlement_orders")
+      .select("order_id, refund_recovered, contribution, vendor_net, payment_method")
+      .eq("settlement_id", settlementId)
+      .order("order_id", { ascending: true })
+      .range(from, to)
+  );
+  if (linesErr) throw linesErr;
   if (rows.length === 0) return { stale: false, freshNet: storedNet };
 
   const orderIds = rows.map((l) => l.order_id);
@@ -1916,7 +2083,14 @@ export async function isDraftStale(settlementId: string): Promise<{ stale: boole
   const rest = await loadRestaurant({ column: "id", value: header.restaurant_id as string });
   if (!rest) return { stale: true, freshNet: storedNet };
   const terms = await termsFor(rest);
-  const orders = await selectOrders((cols) => supabase.from("orders").select(cols).in("id", orderIds));
+  const orders = await selectOrders(
+    (cols) =>
+      readInChunks<Row>(
+        orderIds,
+        (chunk) =>
+          supabase.from("orders").select(cols).in("id", chunk) as unknown as PromiseLike<{ data: Row[] | null; error: unknown }>
+      ) as Promise<PgResult>
+  );
   const freshLines = (orders as unknown as OrderRow[]).map((o) => lineFor(o, terms, freshRefunds));
   const storedLines = rows.reduce((s, l) => s + Number(l.contribution ?? 0), 0);
   const correctionsAbsorbed = storedLines - storedNet;
@@ -2097,6 +2271,28 @@ function pageRange(index: number): [number, number] {
 }
 
 /**
+ * A whole table, its pages read side by side off an exact count and with no
+ * ceiling: the delivered-order scan may stop at QUEUE_MAX_ORDERS and say so, but
+ * a shortened "already paid" or refund list would silently overpay a shop.
+ */
+async function everyPageAtOnce<T>(
+  count: () => PromiseLike<{ count: number | null; error: unknown }>,
+  read: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>
+): Promise<T[]> {
+  const total = await count();
+  if (total.error) throw total.error;
+  const pages = Array.from({ length: Math.ceil((total.count ?? 0) / QUEUE_PAGE) }, (_, i) => String(i));
+  const { data, error } = await readInChunks<T>(
+    pages,
+    ([index]) =>
+      read(...pageRange(Number(index))) as PromiseLike<{ data: T[] | null; error: unknown }>,
+    1
+  );
+  if (error) throw error;
+  return data;
+}
+
+/**
  * Every order sitting in a live settlement.
  *
  * A truncated "already settled" set is the one error here that pays a vendor
@@ -2105,31 +2301,16 @@ function pageRange(index: number): [number, number] {
  */
 async function allSettledOrderIds(): Promise<Set<string>> {
   const supabase = createAdminClient();
-  const { count, error: cErr } = await supabase
-    .from("vendor_settlement_orders")
-    .select("order_id", { count: "exact", head: true });
-  if (cErr) throw cErr;
-
-  const pages = pageCount(count ?? 0);
-  const ids = new Set<string>();
-  if (pages === 0) return ids;
-
-  const results = await Promise.all(
-    Array.from({ length: pages }, (_, i) => {
-      const [from, to] = pageRange(i);
-      return supabase
+  const rows = await everyPageAtOnce<{ order_id: string }>(
+    () => supabase.from("vendor_settlement_orders").select("order_id", { count: "exact", head: true }),
+    (from, to) =>
+      supabase
         .from("vendor_settlement_orders")
         .select("order_id")
         .order("order_id", { ascending: true })
-        .range(from, to);
-    })
+        .range(from, to)
   );
-
-  for (const { data, error } of results) {
-    if (error) throw error;
-    for (const r of data ?? []) ids.add(r.order_id as string);
-  }
-  return ids;
+  return new Set(rows.map((r) => r.order_id));
 }
 
 type DeliveredRow = OrderRow & { restaurant_id: string };
@@ -2203,36 +2384,19 @@ async function scanDeliveredOrders(): Promise<{
  */
 async function allApprovedRefunds(): Promise<Map<string, number>> {
   const supabase = createAdminClient();
-  const map = new Map<string, number>();
-
-  const { count, error: cErr } = await supabase
-    .from("refunds")
-    .select("id", { count: "exact", head: true })
-    .eq("status", "approved");
-  if (cErr) throw cErr;
-
-  const pages = pageCount(count ?? 0);
-  if (pages === 0) return map;
-
-  const results = await Promise.all(
-    Array.from({ length: pages }, (_, i) => {
-      const [from, to] = pageRange(i);
-      return supabase
+  const rows = await everyPageAtOnce<{ order_id: string; amount: number | null }>(
+    () =>
+      supabase.from("refunds").select("id", { count: "exact", head: true }).eq("status", "approved"),
+    (from, to) =>
+      supabase
         .from("refunds")
         .select("order_id, amount")
         .eq("status", "approved")
         .order("id", { ascending: true })
-        .range(from, to);
-    })
+        .range(from, to)
   );
-
-  for (const { data, error } of results) {
-    if (error) throw error;
-    for (const r of data ?? []) {
-      const id = r.order_id as string;
-      map.set(id, (map.get(id) ?? 0) + Number(r.amount ?? 0));
-    }
-  }
+  const map = new Map<string, number>();
+  for (const r of rows) map.set(r.order_id, (map.get(r.order_id) ?? 0) + Number(r.amount ?? 0));
   return map;
 }
 
@@ -2288,10 +2452,14 @@ function queueVendorFromRow(
 
 /** The oldest and newest unsettled orders, and how long the oldest has waited. */
 function unsettledSpan(lines: SettlementLine[], today: string) {
-  // Lines are appended in the scan's ascending order, so the ends of the
-  // array are the oldest and newest orders without a second sort.
-  const oldest = lines[0]?.deliveredAt ?? null;
-  const newest = lines.at(-1)?.deliveredAt ?? null;
+  // The scan is in the order they were placed, which is not always the order they were
+  // delivered.
+  let oldest: string | null = null;
+  let newest: string | null = null;
+  for (const { deliveredAt } of lines) {
+    if (oldest === null || Date.parse(deliveredAt) < Date.parse(oldest)) oldest = deliveredAt;
+    if (newest === null || Date.parse(deliveredAt) > Date.parse(newest)) newest = deliveredAt;
+  }
   const fromKey = oldest ? istDay(new Date(oldest)) : null;
   const toKey = newest ? istDay(new Date(newest)) : null;
   const waitingDays = fromKey ? daysBetweenKeys(fromKey, today) : 0;
@@ -2359,16 +2527,20 @@ export async function listVendorSettlementQueue(): Promise<VendorSettlementQueue
 
   // Drafts and the last payout are per-vendor context, not part of the
   // arithmetic: a vendor with an open draft must not be built a second one.
-  const { data: draftRows, error: dErr } = await supabase
-    .from("vendor_settlements")
-    .select("restaurant_id, net_payable")
-    .eq("status", "draft")
-    .limit(1000);
+  const { data: draftRows, error: dErr } = await readAllRows<{ restaurant_id: string; net_payable: number | null }>(
+    (from, to) =>
+      supabase
+        .from("vendor_settlements")
+        .select("restaurant_id, net_payable")
+        .eq("status", "draft")
+        .order("id", { ascending: true })
+        .range(from, to)
+  );
   if (dErr) throw dErr;
 
   const drafts = new Map<string, { count: number; amount: number }>();
-  for (const d of draftRows ?? []) {
-    const id = d.restaurant_id as string;
+  for (const d of draftRows) {
+    const id = d.restaurant_id;
     const prev = drafts.get(id) ?? { count: 0, amount: 0 };
     drafts.set(id, {
       count: prev.count + 1,
@@ -2376,19 +2548,23 @@ export async function listVendorSettlementQueue(): Promise<VendorSettlementQueue
     });
   }
 
-  const { data: paidRows, error: pErr } = await supabase
-    .from("vendor_settlements")
-    .select("restaurant_id, paid_at")
-    .eq("status", "paid")
-    .not("paid_at", "is", null)
-    .order("paid_at", { ascending: false })
-    .limit(1000);
+  const { data: paidRows, error: pErr } = await readAllRows<{ restaurant_id: string; paid_at: string }>(
+    (from, to) =>
+      supabase
+        .from("vendor_settlements")
+        .select("restaurant_id, paid_at")
+        .eq("status", "paid")
+        .not("paid_at", "is", null)
+        .order("paid_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, to)
+  );
   if (pErr) throw pErr;
 
   const lastPaid = new Map<string, string>();
-  for (const p of paidRows ?? []) {
-    const id = p.restaurant_id as string;
-    if (!lastPaid.has(id)) lastPaid.set(id, p.paid_at as string);
+  for (const p of paidRows) {
+    const id = p.restaurant_id;
+    if (!lastPaid.has(id)) lastPaid.set(id, p.paid_at);
   }
 
   const today = istDay();
@@ -2493,7 +2669,7 @@ const LEDGER_PAGE = 1000;
 const LEDGER_MAX_PAGES = 50;
 
 /**
- * Every delivered order of one shop in the window, priced exactly as a
+ * Every delivered order of one shop placed in the window, priced exactly as a
  * settlement prices it (`lineFor` → `breakdownOrder`), with whether it has been
  * paid. The Partner app's dashboard, payments screen and reports all read this,
  * so their figures agree with each other and with the payouts.
@@ -2525,24 +2701,15 @@ export async function vendorLedger(
       if (range.to) query = query.lt("created_at", range.to.toISOString());
       return query
         .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
         .range(page * LEDGER_PAGE, (page + 1) * LEDGER_PAGE - 1);
     })) as unknown as OrderRow[];
     rows.push(...batch);
     if (batch.length < LEDGER_PAGE) break;
   }
 
-  // In chunks: an `in.(…)` of thousands of ids overflows the request URL.
-  const loadRefunds = async (): Promise<Map<string, number>> => {
-    const all = new Map<string, number>();
-    for (let i = 0; i < rows.length; i += 150) {
-      const part = await loadApprovedRefunds(rows.slice(i, i + 150).map((o) => o.id));
-      for (const [k, v] of part) all.set(k, v);
-    }
-    return all;
-  };
-
   const [refunds, membership, corrections] = await Promise.all([
-    loadRefunds(),
+    loadApprovedRefunds(rows.map((o) => o.id)),
     settlementMembership(restaurantId),
     outstandingCorrectionsFor(restaurantId),
   ]);
@@ -2554,8 +2721,9 @@ export async function vendorLedger(
     settlementCycle: terms.settlementCycle,
     lines: rows.map((o) => {
       const m = membership.get(o.id) ?? null;
+      const line = lineFor(o, terms, refunds);
       return {
-        ...lineFor(o, terms, refunds),
+        ...(m?.stored ? withStoredAmounts(line, m.stored) : line),
         paid: m?.status === "paid",
         settlementId: m?.settlementId ?? null,
         settlementStatus: m?.status ?? null,
@@ -2571,12 +2739,11 @@ export async function vendorLedger(
 /** The orders a set of correction rows is against. */
 async function correctedOrdersFor(correctionIds: string[]): Promise<string[]> {
   if (correctionIds.length === 0) return [];
-  const { data, error } = await createAdminClient()
-    .from("settlement_corrections")
-    .select("order_id")
-    .in("id", correctionIds);
+  const { data, error } = await readInChunks<{ order_id: string }>(correctionIds, (chunk) =>
+    createAdminClient().from("settlement_corrections").select("order_id").in("id", chunk)
+  );
   if (error) throw error;
-  return [...new Set((data ?? []).map((r) => r.order_id as string))];
+  return [...new Set(data.map((r) => r.order_id))];
 }
 
 /* ------------------------------------------------------------------

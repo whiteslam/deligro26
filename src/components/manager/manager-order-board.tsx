@@ -18,6 +18,7 @@ import { cashDue } from "@/lib/wallet/money";
 import { advanceOrder, assignRider, cancelOrder, riderCandidatesFor } from "@/app/manager/actions";
 import type { ManagerOrderRow } from "@/lib/data-access/manager-orders";
 import type { RiderCandidate } from "@/lib/ops/order-contract";
+import { cancelCashRefusal } from "@/lib/ops/cancel-cash";
 import { canOverride } from "@/lib/dispatch/eligibility";
 import { ADVANCE_QUICK_REASONS, isValidReason } from "@/lib/ops/reasons";
 
@@ -282,7 +283,7 @@ function OrderCard({
 
           {/* The same switch as moving the order (catalog.ts, order-actions.ts). */}
           {nextLabel ? (
-            <CancelControls code={o.code} pending={pending} onCancel={cancel} />
+            <CancelControls code={o.code} cashRecorded={o.cashRecorded} pending={pending} onCancel={cancel} />
           ) : null}
         </div>
       ) : null}
@@ -406,15 +407,20 @@ function AdvanceControls({
  */
 function CancelControls({
   code,
+  cashRecorded,
   pending,
   onCancel,
 }: Readonly<{
   code: string;
+  cashRecorded: number;
   pending: boolean;
   onCancel: (reason: string) => void;
 }>) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
+
+  const cashRefusal = cancelCashRefusal(cashRecorded);
+  if (cashRefusal) return <p className="text-sm text-muted">{cashRefusal}</p>;
 
   if (!open) {
     return (

@@ -152,7 +152,7 @@ export async function VendorOverview({
     {
       label: "Accepted today",
       value: formatINR(earnings?.todayRevenue ?? 0),
-      note: `${nf.format(earnings?.todayOrders ?? 0)} orders, food only`,
+      note: `${nf.format(earnings?.todayOrders ?? 0)} orders, full bill`,
     },
     {
       label: "Rating",
@@ -211,7 +211,6 @@ export async function VendorOverview({
               vendor.inheritsPlatformRate ? " · platform rate" : ""
             }`}
           />
-          <Row label="Min order" value={rupees(vendor.minOrder)} />
           <Row label="Menu items" value={vendor.menuItemCount} />
           <Row label="Open now" value={vendor.isOpen ? "Yes" : "No"} />
           <Row label="Registered" value={fmtDate(vendor.createdAt)} />

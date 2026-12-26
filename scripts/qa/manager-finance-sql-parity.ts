@@ -133,7 +133,8 @@ async function main() {
       amount_paise bigint, status text, provider_payment_id text, created_at timestamptz default now());
     create table public.vendor_settlements (id uuid primary key, status text, restaurant_id uuid, net_payable integer,
       created_at timestamptz default now(), paid_at timestamptz);
-    create table public.vendor_settlement_orders (settlement_id uuid, order_id uuid unique, contribution integer);
+    create table public.vendor_settlement_orders (settlement_id uuid, order_id uuid unique, contribution integer,
+      food_gross integer, commission integer, commission_gst integer, other_charges integer, vendor_net integer);
     create table public.settlement_corrections (id uuid primary key default gen_random_uuid(), order_id uuid, restaurant_id uuid, amount integer,
       status text, created_at timestamptz default now());
     create table public.rider_earnings (id uuid primary key default gen_random_uuid(), driver_id uuid, delivery_id uuid, amount numeric(10,2),
@@ -154,6 +155,7 @@ async function main() {
   await db.exec(readFileSync(new URL("../../supabase/migrations/0144_ops_metrics_rollups.sql", import.meta.url), "utf8"));
   await db.exec(readFileSync(new URL("../../supabase/migrations/0185_cash_orders_pay_the_shop.sql", import.meta.url), "utf8"));
   await db.exec(readFileSync(new URL("../../supabase/migrations/0157_manager_finance_rollups.sql", import.meta.url), "utf8"));
+  await db.exec(readFileSync(new URL("../../supabase/migrations/0216_exact_commission.sql", import.meta.url), "utf8"));
 
   for (const s of SHOPS) await db.query(`insert into public.restaurants values ($1,$2,$3,$4,$5)`, [s.id, s.zone, s.pct, s.other, s.cycle]);
   for (const d of DRIVERS) await db.query(`insert into public.profiles values ($1,'driver')`, [d]);
@@ -350,6 +352,74 @@ async function main() {
     [istDayStart(range.from).toISOString(), istDayStart(addDays(range.to, 1)).toISOString(), DEFAULT_PCT, GST, NOW.toISOString(), last.deliveredAt, last.orderId]);
   check("keyset paging: a page of 5 (+1 probe), the next page continues without overlap",
     page1.items.length === 6 && page2.items.length === 6 && !page2.items.some((i) => page1.items.slice(0, 5).some((j) => j.orderId === i.orderId)));
+
+  // 0212: a paid order is checked at the amounts it was paid at (withStoredAmounts),
+  // so a rate change after payment no longer turns every paid order into a mismatch.
+  console.log("\n── 0212: ops_reconciliation_orders = withStoredAmounts for paid orders ──");
+  await db.exec(readFileSync(new URL("../../supabase/migrations/0212_finance_reports_match_payments.sql", import.meta.url), "utf8"));
+  const reconArgs = [istDayStart(range.from).toISOString(), istDayStart(addDays(range.to, 1)).toISOString(), DEFAULT_PCT, GST, NOW.toISOString()];
+  type Recon = { summary: Record<string, number>; items: ReconciliationRollupItem[] };
+  const reconNow = () => asService<Recon>(`select public.ops_reconciliation_orders(null, $1, $2, $3, $4, $5, null, null, null, 200) as v`, reconArgs);
+  check("lines without stored amounts read exactly as before 0212", same(await reconNow(), recon));
+  const { breakdownOrder, withStoredAmounts } = await import("../../src/lib/settlements/math");
+  const breakdownAt = (id: string, pct: number, gst: number, other: number) => {
+    const o = metricOrders.find((m) => m.id === id)!;
+    return breakdownOrder({
+      total: o.total, deliveryFee: o.deliveryFee, taxAmount: o.taxAmount, tip: o.tip, discount: o.discount, discountFundedBy: o.discountFundedBy,
+      commissionPct: pct, commissionGstPct: gst, otherCharges: other, paymentMethod: o.paymentMethod, paymentStatus: o.paymentStatus,
+      approvedRefunds: byOrderRefund.get(id) ?? 0,
+    });
+  };
+  // Every order paid at 9% + 5% GST + ₹2; today's rates are the shops' own.
+  const paidAt = new Map(paidIds.map((id) => [id, breakdownAt(id, 9, 5, 2)]));
+  for (const [i, id] of paidIds.entries()) {
+    const b = paidAt.get(id)!;
+    await db.query(`update public.vendor_settlement_orders set contribution = $2, food_gross = $3, commission = $4, commission_gst = $5, other_charges = $6, vendor_net = $7 where order_id = $1`,
+      [id, b.contribution + (i % 5 === 3 ? 50 : 0), b.foodGross, b.commission, b.commissionGst, b.otherCharges, b.vendorNet]);
+  }
+  await db.exec(`delete from public.settlement_corrections`);
+  const after0212 = await reconNow();
+  let wrong = 0, paidSeen = 0;
+  for (const [i, id] of paidIds.entries()) {
+    const item = after0212.items.find((x) => x.orderId === id);
+    if (!item) continue;
+    paidSeen++;
+    const shop = SHOPS.find((s) => s.id === orders.find((o) => o.id === id)!.restaurant_id)!;
+    const expected = withStoredAmounts(breakdownAt(id, shop.pct ?? DEFAULT_PCT, GST, shop.other), paidAt.get(id)!).contribution;
+    if (Number(item.expected) !== expected || item.state !== (i % 5 === 3 ? "paid_mismatch" : "paid_matched")) wrong++;
+  }
+  check(`paid at another rate: ${paidSeen} paid orders, only the ones really ₹50 out are flagged, SQL = TypeScript`, paidSeen > 20 && wrong === 0, { wrong, paidSeen, summary: after0212.summary });
+  const unpaidBefore = recon.items.filter((i) => !paidIds.includes(i.orderId));
+  // 0216: a percentage of whole rupees is exact, in SQL and in TypeScript.
+  console.log("\n── 0216: ops_pct_of = percentOf ──");
+  const { percentOf } = await import("../../src/lib/settlements/math");
+  check("₹50 of food at 29% is ₹15", percentOf(50, 29) === 15);
+  const grid = await db.query<{ a: number; p: number; v: string }>(
+    `select a, p::float8 as p, public.ops_pct_of(a, p::float8) as v from generate_series(0, 1200, 7) a, generate_series(0::numeric, 100, 0.25) p
+     union all select a, p::float8, public.ops_pct_of(a, p::float8) from generate_series(50, 2000, 50) a, generate_series(0::numeric, 100, 1) p`);
+  const exact = (a: number, p: number) => Number((BigInt(a) * BigInt(Math.round(p * 100)) * BigInt(2) + BigInt(10_000)) / BigInt(20_000));
+  const off = grid.rows.filter((r) => Number(r.v) !== percentOf(Number(r.a), r.p) || Number(r.v) !== exact(Number(r.a), r.p));
+  check(`${grid.rows.length} amounts and rates: SQL = TypeScript = whole-number arithmetic`, grid.rows.length > 50_000 && off.length === 0, off.slice(0, 3));
+
+  // 0217: the range counts an order when it was delivered, not when it was placed.
+  console.log("\n── 0217: reconciliation by delivery time ──");
+  await db.exec(readFileSync(new URL("../../supabase/migrations/0217_settlement_weeks_by_delivery.sql", import.meta.url), "utf8"));
+  const midnight = Date.parse("2026-10-05T18:30:00Z"); // Monday 5 October ends, in India
+  const listed = async (from: number, to: number) => new Set((await asService<Recon>(
+    `select public.ops_reconciliation_orders(null, $1, $2, $3, $4, $5, null, null, null, 200) as v`,
+    [new Date(from).toISOString(), new Date(to).toISOString(), DEFAULT_PCT, GST, NOW.toISOString()])).items.map((i) => i.orderId));
+  const counted = deliveredOrders.filter((o) => isCountedOrder(metricOrders.find((m) => m.id === o.id)!));
+  const late = counted.find((o) => Date.parse(o.created_at) < midnight - 3 * 3_600_000)!;
+  const DAY_MS = 86_400_000;
+  await db.query(`update public.orders set created_at = $2 where id = $1`, [late.id, new Date(midnight - 10 * 60_000).toISOString()]);
+  await db.query(`update public.deliveries set delivered_at = $2 where order_id = $1`, [late.id, new Date(midnight + 20 * 60_000).toISOString()]);
+  check("placed at 11:50 pm and delivered at 12:20 am: the second day's order, not the first's",
+    (await listed(midnight, midnight + DAY_MS)).has(late.id) && !(await listed(midnight - DAY_MS, midnight)).has(late.id));
+  await db.query(`update public.deliveries set delivered_at = null where order_id = $1`, [late.id]);
+  check("with no delivery time, the placed time stands in",
+    !(await listed(midnight, midnight + DAY_MS)).has(late.id) && (await listed(midnight - DAY_MS, midnight)).has(late.id));
+
+  check("unpaid and draft orders are untouched", unpaidBefore.every((b) => same(b, after0212.items.find((a) => a.orderId === b.orderId))));
 
   console.log("\n── ops_reconciliation_online = classifyOnlinePayment per order ──");
   {

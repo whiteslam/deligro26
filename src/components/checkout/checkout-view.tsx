@@ -32,6 +32,8 @@ import { addressLocality } from "@/lib/utils/address-locality";
 import { formatINR } from "@/lib/utils/format";
 import { MAX_INSTRUCTIONS_LENGTH } from "@/lib/orders/instructions";
 import { computeChargesWith, TIP_OPTIONS } from "@/lib/pricing";
+import { readTotalChanged, totalChangedMessage, type FreshBill } from "@/lib/orders/total-changed";
+import { cartLineKey } from "@/lib/utils/cart";
 import { cashDue, maxPointsFor } from "@/lib/wallet/money";
 import { WalletSection } from "@/components/checkout/wallet-section";
 import {
@@ -55,6 +57,7 @@ type CheckoutStatus = "ready" | "processing" | "paying" | "placed";
 export interface CheckoutConfig {
   deliveryFee: number;
   taxRate: number;
+  taxAfterDiscount: boolean;
   freeDeliveryThreshold: number;
   minOrder: number;
   acceptingOrders: boolean;
@@ -68,13 +71,19 @@ export interface CheckoutConfig {
   onlinePayments: boolean;
 }
 
-export function CheckoutView({ config }: Readonly<{ config: CheckoutConfig }>) {
+export function CheckoutView({ config: pageConfig }: Readonly<{ config: CheckoutConfig }>) {
   const router = useRouter();
+  // The fees the page was opened with, until the order API says they have changed.
+  const [freshFees, setFreshFees] = useState<FreshBill["fees"] | null>(null);
+  const config: CheckoutConfig = { ...pageConfig, ...freshFees };
   const lines = useCart((s) => s.lines);
   const restaurantSlug = useCart((s) => s.restaurantSlug);
   const restaurantName = useCart((s) => s.restaurantName);
   const subtotal = lines.reduce((sum, l) => sum + l.price * l.qty, 0);
+  // What is in the basket, whatever it costs: a code is priced for this.
+  const basketKey = lines.map((l) => `${cartLineKey(l)}x${l.qty}`).join(";");
   const clear = useCart((s) => s.clear);
+  const reprice = useCart((s) => s.reprice);
 
   // One id for this whole checkout visit, minted lazily on the first submit
   // attempt and reused on every retry of it — a slow network the customer
@@ -144,9 +153,6 @@ export function CheckoutView({ config }: Readonly<{ config: CheckoutConfig }>) {
   // stale "online" selection that the order API will refuse.
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cod");
 
-  // One definition of what an order costs, from the live platform settings the
-  // server bills with — so the quote here equals the charge.
-  const charges = computeChargesWith(config, subtotal, canTip ? tip : 0);
   const [status, setStatus] = useState<CheckoutStatus>("ready");
   const [error, setError] = useState<string | null>(null);
 
@@ -154,30 +160,31 @@ export function CheckoutView({ config }: Readonly<{ config: CheckoutConfig }>) {
     addFormRequested || (!addrLoading && addresses.length === 0);
 
   // ---- coupon ----
-  // `pricedAt` is the subtotal the discount was quoted against. If the basket
-  // moves afterwards the quote is stale — a percentage is simply wrong, and a
+  // `basketKey` is the basket the discount was quoted against. If it moves
+  // afterwards the quote is stale — a percentage is simply wrong, and a
   // flat code may no longer clear its minimum — so the code is dropped rather
-  // than silently re-used at a number nobody calculated.
+  // than silently re-used at a number nobody calculated. A price change alone
+  // keeps the code: it only arrives with the discount the server worked out for
+  // the new prices (see `total_changed` in placeOrder).
   const [couponInput, setCouponInput] = useState("");
   const [coupon, setCoupon] = useState<{
     code: string;
     discount: number;
-    pricedAt: number;
+    basketKey: string;
     /** The shop it was priced for — a scoped code doesn't travel (0041). */
     pricedFor: string | null;
   } | null>(null);
   const [couponBusy, setCouponBusy] = useState(false);
   const [couponError, setCouponError] = useState<string | null>(null);
 
-  if (coupon && coupon.pricedAt !== subtotal) {
+  if (coupon && coupon.basketKey !== basketKey) {
     setCoupon(null);
     setCouponError(
       "Your basket changed — apply the code again.",
     );
   } else if (coupon && coupon.pricedFor !== restaurantSlug) {
     // Switching restaurants empties the basket, so this is nearly always
-    // caught by the subtotal check above — nearly, because two shops can
-    // total the same. A code scoped to the shop it was priced for would
+    // caught by the basket check above. A code scoped to the shop it was priced for would
     // otherwise be shown as applied at a shop that will refuse it.
     setCoupon(null);
     setCouponError(
@@ -186,9 +193,10 @@ export function CheckoutView({ config }: Readonly<{ config: CheckoutConfig }>) {
   }
 
   const discount = coupon?.discount ?? 0;
-  // After tax, not before it. The server bills the same way; see migration 0031
-  // for why the discount is subtractive on the grand total rather than folded
-  // into the taxable base.
+  // One definition of what an order costs, from the live platform settings the
+  // server bills with — so the quote here equals the charge. The tax is on the food
+  // after the discount (0214); the discount then comes off as its own line.
+  const charges = computeChargesWith(config, subtotal, canTip ? tip : 0, discount);
   const payTotal = Math.max(0, charges.total - discount);
 
   // ---- what this shop takes ----
@@ -297,13 +305,18 @@ export function CheckoutView({ config }: Readonly<{ config: CheckoutConfig }>) {
       const res = await fetch("/api/coupons/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        // The basket too (0161): a code limited to some dishes previews
-        // exactly what the bill will take off.
+        // The basket too (0161), with the chosen sizes and add-ons: the code
+        // previews exactly what the bill will take off.
         body: JSON.stringify({
           code,
           subtotal,
           restaurantSlug,
-          items: lines.map((l) => ({ menuItemId: l.itemId, qty: l.qty })),
+          items: lines.map((l) => ({
+            menuItemId: l.itemId,
+            qty: l.qty,
+            ...(l.variantId ? { variantId: l.variantId } : {}),
+            ...(l.addonIds?.length ? { addonIds: l.addonIds } : {}),
+          })),
         }),
       });
       const data = await res.json();
@@ -314,7 +327,7 @@ export function CheckoutView({ config }: Readonly<{ config: CheckoutConfig }>) {
       setCoupon({
         code: data.code,
         discount: data.discount,
-        pricedAt: subtotal,
+        basketKey,
         pricedFor: restaurantSlug,
       });
       setCouponInput("");
@@ -618,6 +631,10 @@ export function CheckoutView({ config }: Readonly<{ config: CheckoutConfig }>) {
             // The code only. What it is worth is re-derived server-side from
             // the order's own items, so the quote above is a preview.
             couponCode: canUseCode ? coupon?.code : undefined,
+            // The bill on this screen, after the code and before any points. The
+            // server never prices from it: if its own bill differs it orders
+            // nothing and answers `total_changed`.
+            expectedTotal: payTotal,
             // How many points to use, never what they're worth to the bill: the server
             // checks them against the balance and takes them under a lock.
             ...(!payOnline && pointsUsed > 0 ? { walletPoints: pointsUsed } : {}),
@@ -652,8 +669,22 @@ export function CheckoutView({ config }: Readonly<{ config: CheckoutConfig }>) {
           order?: { id: string };
           error?: string;
           message?: string;
+          minOrder?: number;
         };
         if (!res.ok || !data.order?.id) {
+          // A price or fee changed while this page was open. Nothing was ordered:
+          // show the server's prices, fees and discount, and let the customer
+          // decide. The same checkout key goes with the next try, which is right
+          // because no order holds it.
+          const fresh = readTotalChanged(data);
+          if (fresh) {
+            setFreshFees(fresh.fees);
+            reprice(fresh.prices);
+            setCoupon((c) => (c ? { ...c, discount: fresh.discount } : c));
+            setError(totalChangedMessage(payTotal, fresh.total));
+            setStatus("ready");
+            return;
+          }
           // The server re-prices the coupon against the order it is about to
           // write, so it can refuse one the preview accepted — the code lapsed
           // in between, or another device used the last redemption. Nothing was
@@ -661,7 +692,7 @@ export function CheckoutView({ config }: Readonly<{ config: CheckoutConfig }>) {
           if (data.error?.startsWith("coupon_")) {
             const reason = data.error.slice("coupon_".length);
             setCoupon(null);
-            setCouponError(couponMessage(reason, config.minOrder));
+            setCouponError(couponMessage(reason, data.minOrder));
             setError(
               "Your promo code was refused. Check the total and try again.",
             );
@@ -1323,6 +1354,8 @@ function couponMessage(error?: string, minOrder?: number): string {
       return "That code doesn't work in your area.";
     case "no_eligible_items":
       return "That code is for other dishes — add one to use it.";
+    case "invalid_options":
+      return "A size or extra in your basket has changed. Remove that dish and add it again from the menu.";
     case "already_used":
       return "You've already used this code.";
     case "exhausted":

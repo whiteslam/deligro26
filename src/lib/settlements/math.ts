@@ -201,9 +201,20 @@ export function orderFoodValue(input: {
   return foodGrossFromOrder(input);
 }
 
+/**
+ * A percentage of whole rupees, to the nearest rupee, half up, in whole numbers only:
+ * the rate as hundredths of a percent (29% = 2900). `50 * (29 / 100)` is
+ * 14.499999999999998 to a computer, which charged ₹14 on ₹14.50. The database's copy is
+ * `ops_pct_of()` (migration 0216).
+ */
+export function percentOf(amount: number, pct: number): number {
+  const base = Math.max(0, Math.round(amount));
+  const hundredths = Math.round(clampPct(pct) * 100);
+  return Math.floor((base * hundredths * 2 + 10_000) / 20_000);
+}
+
 function commissionOn(foodGross: number, commissionPct: number): number {
-  const pct = clampPct(commissionPct);
-  return Math.round(foodGross * (pct / 100));
+  return percentOf(foodGross, commissionPct);
 }
 
 /**
@@ -215,7 +226,7 @@ function gstOnCommission(
   commission: number,
   commissionGstPct: number
 ): number {
-  return Math.round(commission * (clampPct(commissionGstPct) / 100));
+  return percentOf(commission, commissionGstPct);
 }
 
 function clampPct(pct: number): number {
@@ -275,6 +286,103 @@ export function breakdownOrder(
     refundRecovered,
     contribution,
     remitsVendor,
+  };
+}
+
+/** The shop's money on one order, as its settlement line stored it. */
+export type StoredLineAmounts = Pick<
+  SettlementOrderBreakdown,
+  "foodGross" | "commission" | "commissionGst" | "otherCharges" | "vendorNet"
+>;
+
+/**
+ * An order that has been paid, at the amounts it was paid at. `breakdownOrder`
+ * prices at today's rate, so a rate change after payment used to rewrite what
+ * the shop had already been paid. Refunds stay live: one approved after payment
+ * still comes off, exactly as before.
+ */
+export function withStoredAmounts<T extends SettlementOrderBreakdown>(
+  line: T,
+  stored: StoredLineAmounts
+): T {
+  const vendorNet = stored.vendorNet;
+  return {
+    ...line,
+    ...stored,
+    contribution: line.remitsVendor
+      ? vendorNet - line.refundRecovered
+      : line.platformDiscount - (stored.foodGross - vendorNet) - line.refundRecovered,
+  };
+}
+
+/** Rates are set in steps; a rate worked back from rupees is looked for at the coarsest first. */
+const RATE_STEPS = [5, 1, 0.5, 0.25, 0.1, 0.05, 0.01];
+
+/**
+ * The percentage a settlement's stored rupees were worked out with. The rate is
+ * not stored, only the rounded amounts, so it is worked back from them:
+ * today's rate when it gives every stored amount, else the one round rate that
+ * does, else the effective percentage to one decimal.
+ */
+export function appliedRatePct(
+  lines: { base: number; amount: number }[],
+  currentPct: number
+): number {
+  const used = lines.filter((l) => l.base > 0);
+  if (used.length === 0) return currentPct;
+  // Amounts stored before 0216 may be ₹1 lower on an exact half rupee; the rate is the same.
+  const gives = (pct: number) =>
+    used.every(
+      (l) => percentOf(l.base, pct) === l.amount || Math.round(l.base * (clampPct(pct) / 100)) === l.amount
+    );
+  if (gives(currentPct)) return currentPct;
+
+  // Each line allows [amount − 0.5, amount + 0.5) / base; the rate is in all of them.
+  const low = Math.max(0, ...used.map((l) => ((l.amount - 0.5) / l.base) * 100));
+  const high = Math.min(100, ...used.map((l) => ((l.amount + 0.5) / l.base) * 100));
+  for (const step of RATE_STEPS) {
+    const first = Math.ceil(low / step - 1e-9);
+    const last = Math.floor(high / step + 1e-9);
+    if (last < first) continue;
+    // More than one round rate fits: do not pick one of them at random.
+    if (last - first > 3) break;
+    const fits: number[] = [];
+    for (let i = first; i <= last; i++) {
+      const pct = Math.round(i * step * 100) / 100;
+      if (gives(pct)) fits.push(pct);
+    }
+    if (fits.length === 1) return fits[0];
+    if (fits.length > 1) break;
+  }
+  const base = used.reduce((sum, l) => sum + l.base, 0);
+  const amount = used.reduce((sum, l) => sum + l.amount, 0);
+  return Math.round((amount / base) * 1000) / 10;
+}
+
+/**
+ * The terms a settlement was priced with, from its stored lines (or its stored
+ * totals, once a cancelled payment has no lines left). Lines whose charges were
+ * capped at the food value say nothing about the rate and are left out.
+ */
+export function appliedTerms(
+  lines: StoredLineAmounts[],
+  totals: Pick<StoredLineAmounts, "foodGross" | "commission" | "commissionGst">,
+  current: { commissionPct: number; commissionGstPct: number; otherChargesPerOrder: number }
+): { commissionPct: number; commissionGstPct: number; otherChargesPerOrder: number } {
+  const uncapped = lines.filter((l) => l.vendorNet > 0);
+  const rows = lines.length > 0 ? uncapped : [totals];
+  return {
+    commissionPct: appliedRatePct(
+      rows.map((l) => ({ base: l.foodGross, amount: l.commission })),
+      current.commissionPct
+    ),
+    commissionGstPct: appliedRatePct(
+      rows.map((l) => ({ base: l.commission, amount: l.commissionGst })),
+      current.commissionGstPct
+    ),
+    otherChargesPerOrder: uncapped.length
+      ? Math.max(...uncapped.map((l) => l.otherCharges))
+      : current.otherChargesPerOrder,
   };
 }
 

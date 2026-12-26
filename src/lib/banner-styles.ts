@@ -3,7 +3,7 @@
  *
  * Each uses the theme's own colours, so every style suits every theme. The plain page
  * (both themes off) has one card and ignores this. The database holds the same list
- * (migration 0210), and `npm run test:home-themes` checks they agree.
+ * (migration 0219), and `npm run test:home-themes` checks they agree.
  */
 export const BANNER_STYLES = [
   { id: "blend", label: "Melt in", hint: "The photo fades into the scene. Good for any ad." },

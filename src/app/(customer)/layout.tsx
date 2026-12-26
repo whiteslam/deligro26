@@ -10,10 +10,10 @@ import { SplashScreen } from "@/components/shared/splash-screen";
 import { OneSignalInit } from "@/components/notifications/onesignal-init";
 import { ChargesConfigProvider } from "@/components/providers/charges-config-provider";
 import { DeliveryAreaProvider } from "@/components/providers/delivery-area-provider";
-import { FestivalGreetingProvider } from "@/components/home/festival-greeting";
-import { festivalGreeting } from "@/lib/themes/home-theme";
 import { getProfile } from "@/lib/auth";
 import { getSettings } from "@/lib/settings";
+import { getActiveFestival } from "@/lib/festival/festival.server";
+import { FestivalLook } from "@/components/festival/festival-look";
 import { pickRole } from "@/lib/features/catalog";
 import { getFeatures } from "@/lib/features/flags.server";
 import { customerFeatures } from "@/lib/features/guards.server";
@@ -76,22 +76,25 @@ export default async function CustomerLayout({
   // needs neither, never throws, and waiting cost the shell a round trip whenever
   // its 15-second hold had lapsed.
   const flagsRead = getFeatures("customer", null);
+  // A festival's colours (0210), read beside the settings too. Held for 30 seconds,
+  // never throws, and answers null (the normal look) rather than keep the page waiting.
+  const festivalRead = getActiveFestival("customer");
   const settings = await getSettings();
   const everyone = pickRole("customer", await flagsRead);
-
-  const greeting = festivalGreeting(new Date(), everyone["customer.festival_themes"] === true);
+  const festival = await festivalRead;
 
   return (
-      <FestivalGreetingProvider greeting={greeting}>
       <CustomerFeaturesProvider everyone={everyone}>
       <ChargesConfigProvider
         config={{
           deliveryFee: settings.deliveryFee,
           taxRate: settings.taxRate,
+          taxAfterDiscount: settings.taxAfterDiscount,
           freeDeliveryThreshold: settings.freeDeliveryThreshold,
         }}
       >
         <DeliveryAreaProvider radiusKm={settings.deliveryRadiusKm}>
+        {festival ? <FestivalLook festival={festival} /> : null}
         <div className="device">
           <div className="app-shell customer-app">
             <div className="app-scroll no-scrollbar pb-[80px]">
@@ -121,6 +124,5 @@ export default async function CustomerLayout({
         </DeliveryAreaProvider>
       </ChargesConfigProvider>
       </CustomerFeaturesProvider>
-      </FestivalGreetingProvider>
   );
 }

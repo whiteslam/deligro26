@@ -11,6 +11,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/rows.dart';
 import '../cash/cash_screen.dart';
 import '../cash/cash_strip.dart';
+import '../earnings/earnings_widgets.dart' show earningsFeature;
 import '../profile/profile_screen.dart' show profileRoute;
 import '../performance/performance_screen.dart';
 import '../help/help_screen.dart';
@@ -91,10 +92,16 @@ class MoreScreen extends ConsumerWidget {
                   title: 'Notifications',
                   subtitle: unread > 0 ? '$unread unread' : 'Offers, replies and news',
                   trailing: unread > 0
-                      ? Badge(
-                          key: const Key('notifications-badge'),
-                          label: Text(unread > 99 ? '99+' : '$unread'),
-                          child: Icon(Icons.chevron_right_rounded, color: c.muted),
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Badge(
+                              key: const Key('notifications-badge'),
+                              label: Text(unread > 99 ? '99+' : '$unread'),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(Icons.chevron_right_rounded, color: c.muted),
+                          ],
                         )
                       : null,
                   onTap: () => context.push(notificationsPath),
@@ -103,7 +110,9 @@ class MoreScreen extends ConsumerWidget {
                   key: const Key('row-profile'),
                   icon: Icons.badge_outlined,
                   title: 'Profile & documents',
-                  subtitle: 'Your details, documents, payout account',
+                  subtitle: (me?.feature(earningsFeature) ?? false)
+                      ? 'Your details, documents, payout account'
+                      : 'Your details and documents',
                   trailing: (me?.profile?.needsAttention ?? false)
                       ? Row(
                           mainAxisSize: MainAxisSize.min,
@@ -114,6 +123,7 @@ class MoreScreen extends ConsumerWidget {
                               height: 10,
                               decoration: BoxDecoration(color: c.deal, shape: BoxShape.circle),
                             ),
+                            const SizedBox(width: 4),
                             Icon(Icons.chevron_right_rounded, color: c.muted),
                           ],
                         )

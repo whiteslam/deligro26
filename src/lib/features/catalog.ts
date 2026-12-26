@@ -64,9 +64,8 @@ export const FEATURES = [
   { key: "customer.saved_addresses", role: "customer", group: "Account", label: "Saved addresses", offMeans: "No address book: the address is typed for each order and not kept. Old app versions can't add an address while this is off, so update them first." },
   { key: "customer.profile_edit", role: "customer", group: "Account", label: "Edit profile", offMeans: "Name, phone and photo are read-only." },
   // Presentation only, so there is nothing for the server to refuse: the page is
-  // drawn without the look. Rules and dates: src/lib/themes/home-theme.ts.
-  { key: "customer.everyday_theme", role: "customer", group: "Look", label: "Everyday theme", offMeans: "On normal days Home goes back to the plain page, with ads lower down. Website only: the installed customer app doesn't have themes yet." },
-  { key: "customer.festival_themes", role: "customer", group: "Look", label: "Festival themes", offMeans: "Festival dates look like any other day. Now: New Year, 30 December to 1 January. To see it early, open /?theme=newyear while signed in as admin. Website only." },
+  // drawn without the look (src/lib/themes/home-theme.ts).
+  { key: "customer.everyday_theme", role: "customer", group: "Look", label: "Everyday theme", offMeans: "Home goes back to the plain page, with ads lower down and a festival as a small greeting. Festivals are set in Developer → Festival themes. Website only." },
   // ---- vendor ----
   { key: "vendor.menu_edit", role: "vendor", group: "Menu", label: "Edit menu", offMeans: "Menu is read-only: no adding, editing, deleting, pricing or stock changes." },
   { key: "vendor.menu_import", role: "vendor", group: "Menu", label: "Menu import / export", offMeans: "No CSV import or export of the menu." },

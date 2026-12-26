@@ -292,7 +292,7 @@ class OrderLine {
 }
 
 class OrderMoney {
-  const OrderMoney({this.subtotal = 0, this.discount = 0, this.deliveryFee = 0, this.tax = 0, this.tip = 0, this.total = 0, this.pointsUsed = 0});
+  const OrderMoney({this.subtotal = 0, this.discount = 0, this.deliveryFee = 0, this.tax = 0, this.tip = 0, this.total = 0, this.pointsUsed = 0, this.cashRecorded = 0});
   factory OrderMoney.fromJson(Map<String, dynamic>? j) => OrderMoney(
         subtotal: _int(j?['subtotal']),
         discount: _int(j?['discount']),
@@ -301,8 +301,13 @@ class OrderMoney {
         tip: _int(j?['tip']),
         total: _int(j?['total']),
         pointsUsed: _int(j?['pointsUsed']),
+        cashRecorded: _int(j?['cashRecorded']),
       );
   final int pointsUsed;
+
+  /// Cash already taken from the customer for this order. An older server
+  /// doesn't say; then 0.
+  final int cashRecorded;
   final int subtotal;
   final int discount;
   final int deliveryFee;
@@ -910,7 +915,7 @@ sealed class ActionOutcome {
 }
 
 class ActionDone extends ActionOutcome {
-  const ActionDone(this.order, {this.ticket});
+  const ActionDone(this.order, {this.ticket, this.bill});
 
   /// The order after the change — null when the change went through but the
   /// server could not re-read the order (`{ok: true, order: null}`); the
@@ -919,6 +924,9 @@ class ActionDone extends ActionOutcome {
 
   /// Set for `escalate`.
   final TicketRef? ticket;
+
+  /// Set when an item came off an unpaid cash bill: the bill before and after.
+  final ({int from, int to})? bill;
 }
 
 /// The server said no, for a reason the manager can read (409 / 400 / 403 /

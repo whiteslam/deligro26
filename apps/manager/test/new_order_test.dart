@@ -2,12 +2,14 @@
 import 'package:deligro_manager/core/api.dart';
 import 'package:deligro_manager/data/phone_orders_repository.dart';
 import 'package:deligro_manager/features/orders/new_order_screen.dart';
+import 'package:deligro_manager/features/orders/order_mini_map.dart' show mapTilesEnabledProvider;
 import 'package:deligro_manager/features/orders/orders_screen.dart';
 import 'package:deligro_manager/features/shell/nav.dart';
 import 'package:deligro_manager/models/manager_me.dart';
 import 'package:deligro_manager/models/phone_order.dart';
 import 'package:deligro_manager/state/providers.dart';
 import 'package:deligro_manager/state/session.dart';
+import 'package:deligro_manager/features/vendors/onboard/map_pin_picker.dart';
 import 'package:deligro_manager/widgets/zone_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +21,7 @@ import 'helpers.dart';
 class FakePhoneOrders implements PhoneOrdersRepository {
   bool shopOpen = true;
   bool ready = true;
+  int minOrder = 100;
   Map<String, dynamic>? existing = {'name': 'Neha', 'isStaff': false, 'status': 'active'};
   final placeErrors = <ApiException>[];
   final placed = <({Map<String, dynamic> body, String id})>[];
@@ -35,7 +38,8 @@ class FakePhoneOrders implements PhoneOrdersRepository {
       'deliveryFee': 30,
       'taxRate': 0.05,
       'freeDeliveryThreshold': 500,
-      'minOrder': 100,
+      'minOrder': minOrder,
+      'deliveryRadiusKm': 8,
       'acceptingOrders': true,
     },
   });
@@ -78,7 +82,7 @@ Future<void> _pump(
   Widget screen,
   FakePhoneOrders fake, {
   bool on = true,
-  Size size = const Size(390, 1400),
+  Size size = const Size(390, 1800),
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -90,6 +94,7 @@ Future<void> _pump(
         phoneOrdersRepoProvider.overrideWithValue(fake),
         ordersRepoProvider.overrideWithValue(FakeOrdersRepository()),
         managerMeProvider.overrideWith(() => _Me(on)),
+        mapTilesEnabledProvider.overrideWithValue(false),
         activeZoneProvider.overrideWithValue(null),
         signedInProvider.overrideWithValue(true),
       ],
@@ -105,7 +110,7 @@ Future<void> _tap(WidgetTester tester, String key) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> _fill(WidgetTester tester, {int qty = 2, String address = '12 Main Road, near the temple'}) async {
+Future<void> _fill(WidgetTester tester, {int qty = 2, String address = '12 Main Road, near the temple', bool pin = true}) async {
   await tester.enterText(find.byKey(const Key('new-order-phone')), '98765 43210');
   await tester.pump();
   await _tap(tester, 'new-order-find');
@@ -118,6 +123,14 @@ Future<void> _fill(WidgetTester tester, {int qty = 2, String address = '12 Main 
   await _tap(tester, 'dishes-done');
   await tester.enterText(find.byKey(const Key('new-order-address')), address);
   await tester.pump();
+  if (pin) await _tapMap(tester);
+}
+
+/// The map waits to see whether a tap is the first of two.
+Future<void> _tapMap(WidgetTester tester) async {
+  await tester.tap(find.byKey(const Key('new-order-map')));
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -136,6 +149,9 @@ void main() {
       {'itemId': 'd1', 'qty': 2},
     ]);
     expect(sent['address'], '12 Main Road, near the temple');
+    final pin = sent['pin'] as Map;
+    expect(pin['lat'], closeTo(21.7152, .01), reason: 'the middle of the map is the town');
+    expect(pin['lng'], closeTo(81.5339, .01));
     expect(sent.keys.any((k) => k.contains('total') || k.contains('price')), isFalse, reason: 'the server prices it');
     expect(find.text('#AB12CD34'), findsOneWidget);
     expect(find.textContaining('can see and track it'), findsOneWidget);
@@ -203,6 +219,25 @@ void main() {
     await _tap(tester, 'new-order-place');
     expect(find.text("Find the customer's number first."), findsOneWidget);
     expect(fake.placed, isEmpty);
+  });
+
+  testWidgets('no pin or too little food is refused here, as the server would', (tester) async {
+    final fake = FakePhoneOrders()..minOrder = 200;
+    await _pump(tester, const NewOrderScreen(), fake);
+    await _fill(tester, qty: 1, pin: false);
+    expect(find.textContaining('Orders start at ₹200 of food, the same as in the customer app. Add ₹80 more'), findsOneWidget);
+    await _tap(tester, 'new-order-place');
+    expect(find.text('Orders start at ₹200 of food. Add ₹80 more.'), findsOneWidget);
+    await _tap(tester, 'add-d1');
+    await _tap(tester, 'new-order-place');
+    expect(find.text("Tap the map to put the pin on the customer's door."), findsOneWidget);
+    expect(fake.placed, isEmpty);
+    await _tapMap(tester);
+    expect(find.textContaining('Pinned.'), findsOneWidget);
+    await _tap(tester, 'new-order-place');
+    expect(fake.placed, hasLength(1));
+    await _tap(tester, 'another-order');
+    expect(tester.widget<MapPinPicker>(find.byType(MapPinPicker)).pin, isNull, reason: 'the last pin is not reused');
   });
 
   testWidgets('a stopped customer, a closed shop and a dish with sizes are refused here', (tester) async {

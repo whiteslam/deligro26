@@ -7,13 +7,13 @@ import { areValidOrderLines } from "@/lib/orders/validate-lines";
 import { computeChargesWith } from "@/lib/pricing";
 import { getSettings } from "@/lib/settings";
 import { formatINR } from "@/lib/utils/format";
-import { effectivePrice } from "@/lib/utils/cart";
 import {
   blocksOrder,
   checkServiceArea,
   outOfRangeMessage,
 } from "@/lib/geo/service-area";
-import { evaluateCoupon } from "@/lib/data-access/coupons";
+import { loadChosenOptions } from "@/lib/data-access/chosen-options";
+import { evaluateCouponForBasket } from "@/lib/data-access/coupons";
 import { FeatureDisabledError } from "@/lib/features/flags.server";
 import { customerFeatures } from "@/lib/features/guards.server";
 import { onlinePaymentsEnabled } from "@/lib/payments/availability";
@@ -40,10 +40,10 @@ import { rateLimit } from "@/lib/rate-limit";
 import {
   columnKnownMissing,
   isMissingColumn,
-  isMissingTable,
   rememberColumn,
 } from "@/lib/data-access/schema-probe";
 import type { PaymentMethod, PaymentStatus } from "@/types";
+import type { PricedOption } from "@/lib/coupons/basket";
 import { deferNotify } from "@/lib/notifications/defer";
 import { normalizeInstructions } from "@/lib/orders/instructions";
 import { saveOrderInstructions } from "@/lib/data-access/order-instructions";
@@ -212,33 +212,6 @@ async function shopStatusNow(supabase: ServerClient, restaurantId: string): Prom
   return isShopStatus(data) ? data : null;
 }
 
-/**
- * The variants and add-ons a basket names (0062), id → price. Read under the
- * customer's own RLS (approved shops). Empty when nothing was chosen, or on a
- * database without the tables — where any chosen option then fails as
- * invalid_items.
- */
-async function loadChosenOptions(
-  supabase: ServerClient,
-  lines: CreateOrderLine[]
-): Promise<{ variants: Map<string, { price: number }>; addons: Map<string, { price: number }> }> {
-  const variantIds = [...new Set(lines.map((l) => l.variantId).filter((v): v is string => Boolean(v)))];
-  const addonIds = [...new Set(lines.flatMap((l) => l.addonIds ?? []))];
-  const variants = new Map<string, { price: number }>();
-  const addons = new Map<string, { price: number }>();
-  if (variantIds.length) {
-    const { data, error } = await supabase.from("menu_item_variants").select("id, price").in("id", variantIds);
-    if (error && !isMissingTable(error)) throw error;
-    for (const v of data ?? []) variants.set(v.id as string, { price: Number(v.price) || 0 });
-  }
-  if (addonIds.length) {
-    const { data, error } = await supabase.from("menu_item_addons").select("id, price").in("id", addonIds);
-    if (error && !isMissingTable(error)) throw error;
-    for (const a of data ?? []) addons.set(a.id as string, { price: Number(a.price) || 0 });
-  }
-  return { variants, addons };
-}
-
 /** Hours between two low-stock alerts for the same dish. */
 const LOW_STOCK_LATCH_MS = 12 * 60 * 60 * 1000;
 
@@ -311,8 +284,9 @@ export interface CreateOrderInput {
   /**
    * The total the customer was shown, in whole rupees. A question, not an
    * amount: nothing is priced from it. When it differs from the server's bill the
-   * order is refused (`OrderTotalChanged`) with that bill. Left out by the
-   * website, whose checkout reads live settings.
+   * order is refused (`OrderTotalChanged`) with that bill. It is the bill after the
+   * promo code and before any wallet points (`payable` in `createOrder`). Optional:
+   * without it nothing is compared.
    */
   expectedTotal?: number;
   /**
@@ -348,6 +322,9 @@ type CouponFailure =
   | "expired"
   | "min_order"
   | "wrong_restaurant"
+  | "wrong_zone"
+  | "no_eligible_items"
+  | "feature_off"
   | "already_used"
   | "already_applied"
   | "exhausted"
@@ -358,8 +335,12 @@ type CouponFailure =
  * A coupon the customer asked for and cannot have. Carries the reason as a
  * code so the API can map it to a message without matching on prose.
  */
-class CouponRejected extends Error {
-  constructor(public readonly reason: CouponFailure) {
+export class CouponRejected extends Error {
+  constructor(
+    public readonly reason: CouponFailure,
+    /** The code's own minimum, on `min_order`: the sentence has to name it. */
+    public readonly minOrder?: number,
+  ) {
     super(`coupon_${reason}`);
     this.name = "CouponRejected";
   }
@@ -420,6 +401,15 @@ export class OrderTotalChanged extends Error {
       tip: number;
       discount: number;
       total: number;
+    },
+    /**
+     * What that bill was worked out from: the fees, and each line's unit price in the
+     * order it was sent. The website puts these back on its own screen, so the total
+     * it shows next is this one.
+     */
+    public readonly basis: {
+      fees: { deliveryFee: number; taxRate: number; taxAfterDiscount: boolean; freeDeliveryThreshold: number; minOrder: number };
+      lines: { itemId: string; variantId: string | null; addonIds: string[]; price: number }[];
     },
   ) {
     super("total_changed");
@@ -689,17 +679,23 @@ export async function createOrder(
   // lines itself, and refuses an invalid choice).
   const options = await loadChosenOptions(supabase, input.lines);
 
-  const itemSubtotal = input.lines.reduce((sum, line) => {
+  // One unit price per line: the subtotal below and the order rows both use it.
+  const unitPrices = input.lines.map((line) => {
     const item = itemFor(line.itemId);
     if (!item?.available || line.qty < 1) {
       throw new Error("invalid_items");
     }
-    const variant = line.variantId ? options.variants.get(line.variantId) ?? null : null;
-    if (line.variantId && !variant) throw new Error("invalid_items");
-    const addons = (line.addonIds ?? []).map((id) => options.addons.get(id));
-    if (addons.some((a) => !a)) throw new Error("invalid_items");
-    return sum + linePrice(item, variant, addons as { price: number }[]) * line.qty;
-  }, 0);
+    // A size or add-on of another dish is not a choice. (One that is only off sale
+    // is left to the guard, whose refusal names it.)
+    const mine = (o: PricedOption | undefined): PricedOption => {
+      if (!o || o.menuItemId !== item.id) throw new Error("invalid_items");
+      return o;
+    };
+    const variant = line.variantId ? mine(options.variants.get(line.variantId)) : null;
+    const addons = (line.addonIds ?? []).map((id) => mine(options.addons.get(id)));
+    return linePrice(item, variant, addons);
+  });
+  const itemSubtotal = input.lines.reduce((sum, line, i) => sum + unitPrices[i] * line.qty, 0);
 
   // The minimum order, against the subtotal the SERVER just derived from its
   // own prices — not the one the browser previewed with. Without this the
@@ -713,19 +709,6 @@ export async function createOrder(
         )} more to place this one.`,
     );
   }
-
-  // Charges are derived here from the live platform settings and the DB's own
-  // prices — the client sends items and a tip, never an amount. This is the
-  // authoritative bill: whatever fee/tax/threshold the admin set applies here.
-  const charges = computeChargesWith(
-    {
-      deliveryFee: settings.deliveryFee,
-      taxRate: settings.taxRate,
-      freeDeliveryThreshold: settings.freeDeliveryThreshold,
-    },
-    itemSubtotal,
-    input.tip ?? 0,
-  );
 
   // The client may ASK to pay online; whether that is on offer is the server's
   // call. Asking while it is switched off (or unconfigured) is refused loudly
@@ -751,32 +734,28 @@ export async function createOrder(
   const wantsCoupon = input.couponCode?.trim();
   let previewDiscount = 0;
   if (wantsCoupon) {
-    let preview = await evaluateCoupon(
+    // Asked exactly as the checkout's "apply code" button asks. The redemption below
+    // re-derives the amount from the order's own rows either way.
+    const preview = await evaluateCouponForBasket(
       wantsCoupon,
       itemSubtotal,
       restaurant.id,
+      input.lines.map((line) => ({
+        menuItemId: itemFor(line.itemId)!.id,
+        qty: line.qty,
+        variantId: line.variantId ?? null,
+        addonIds: line.addonIds ?? [],
+      })),
     );
-    // A code limited to some dishes can't be priced from a subtotal alone: the
-    // subtotal form passes no eligible lines, so it answered `no_eligible_items`
-    // for every basket and such a code was refused at checkout even with its
-    // dishes in the cart (finance QA 2026-12-21). Ask again with the lines; the
-    // redemption below re-derives the amount from the order's own rows either way.
-    if (!preview.ok && preview.error === "no_eligible_items") {
-      preview = await evaluateCoupon(
-        wantsCoupon,
-        itemSubtotal,
-        restaurant.id,
-        input.lines.map((line) => ({
-          menuItemId: itemFor(line.itemId)!.id,
-          qty: line.qty,
-          variantId: line.variantId ?? null,
-          addonIds: line.addonIds ?? [],
-        })),
-      );
-    }
-    if (!preview.ok) throw new CouponRejected(preview.error as CouponFailure);
+    if (!preview.ok) throw new CouponRejected(preview.error as CouponFailure, preview.discount);
     previewDiscount = Math.max(0, Math.round(preview.discount ?? 0));
   }
+
+  // Charges are derived here from the live platform settings and the DB's own
+  // prices — the client sends items and a tip, never an amount. This is the
+  // authoritative bill: whatever fee/tax/threshold the admin set applies here. After the
+  // coupon, because the tax is on the food after the discount.
+  const charges = computeChargesWith(settings, itemSubtotal, input.tip ?? 0, previewDiscount);
 
   // What this shop takes, and up to what amount in cash. Re-read from the
   // database on every order: the rules the browser was shown may be minutes
@@ -784,6 +763,38 @@ export async function createOrder(
   // hold from the next order, not the next page load.
   const rules = await getVendorPaymentRules(restaurant.id);
   const payable = Math.max(0, charges.total - previewDiscount);
+
+  // Nothing has been written yet: the customer sees the real total before it becomes
+  // an order. Asked before the wallet and the cash limit, which are judged on this
+  // total: refusing "more points than the bill" against a bill the customer hasn't
+  // seen would leave them with no way forward.
+  if (typeof input.expectedTotal === "number" && input.expectedTotal !== payable) {
+    throw new OrderTotalChanged(
+      {
+        subtotal: itemSubtotal,
+        deliveryFee: charges.deliveryFee,
+        taxes: charges.taxes,
+        tip: charges.tip,
+        discount: previewDiscount,
+        total: payable,
+      },
+      {
+        fees: {
+          deliveryFee: settings.deliveryFee,
+          taxRate: settings.taxRate,
+          taxAfterDiscount: settings.taxAfterDiscount,
+          freeDeliveryThreshold: settings.freeDeliveryThreshold,
+          minOrder: settings.minOrder,
+        },
+        lines: input.lines.map((line, i) => ({
+          itemId: line.itemId,
+          variantId: line.variantId ?? null,
+          addonIds: line.addonIds ?? [],
+          price: unitPrices[i],
+        })),
+      },
+    );
+  }
 
   // The wallet, checked while there is still nothing to undo. A preview, like the
   // coupon's: the spend below is the write that decides, under a lock. Points go with
@@ -808,26 +819,13 @@ export async function createOrder(
   const refusal = refusePayment(rules, paymentMethod, cashDue(payable, walletPoints));
   if (refusal) throw new PaymentRefused(refusal, rules);
 
-  // The last moment nothing has been written: the customer sees the real total
-  // before it becomes an order.
-  if (typeof input.expectedTotal === "number" && input.expectedTotal !== payable) {
-    throw new OrderTotalChanged({
-      subtotal: itemSubtotal,
-      deliveryFee: charges.deliveryFee,
-      taxes: charges.taxes,
-      tip: charges.tip,
-      discount: previewDiscount,
-      total: payable,
-    });
-  }
-
   const base: Record<string, unknown> = {
     customer_id: user.id,
     restaurant_id: restaurant.id,
     status: "placed",
     // Sent for clarity only: for a customer session the database zeroes both at
     // insert and recompute_order_total() derives them from platform_settings
-    // (0180), with the same arithmetic as computeChargesWith().
+    // (0180, 0214), with the same arithmetic as computeChargesWith().
     delivery_fee: charges.deliveryFee,
     tax_amount: charges.taxes,
     // Placeholder: recompute_order_total() below writes the authoritative sum.
@@ -925,7 +923,7 @@ export async function createOrder(
   if (orderError) throw orderError;
   if (!order) throw new Error("order_not_created");
 
-  const orderItems = input.lines.map((line) => {
+  const orderItems = input.lines.map((line, i) => {
     const item = itemFor(line.itemId)!;
     const hasOptions = Boolean(line.variantId) || (line.addonIds?.length ?? 0) > 0;
     return {
@@ -933,11 +931,12 @@ export async function createOrder(
       menu_item_id: item.id,
       name: item.name,
       qty: line.qty,
-      // What was actually charged, discount honored — this is the price a
-      // later reorder/order-history view snapshots, and it must match what
-      // itemSubtotal above billed. guard_order_item_insert re-derives it (and
-      // the name) from the database either way, options included.
-      price: effectivePrice(item.price, item.discount_price),
+      // What was actually charged, discount, size and add-ons included — this is
+      // the price a later reorder/order-history view snapshots, and it must match
+      // what itemSubtotal above billed. guard_order_item_insert re-derives it (and
+      // the name) from the database for a customer; it lets an admin account's own
+      // order through as sent, so what is sent has to be the full price.
+      price: unitPrices[i],
       ...(hasOptions
         ? { options: { variantId: line.variantId ?? null, addonIds: line.addonIds ?? [] } }
         : {}),
@@ -958,29 +957,27 @@ export async function createOrder(
     throw itemsError;
   }
 
-  // Dishes this order took to (or below) their low-stock level: tell the
-  // kitchen once, not on every order (requirements §7.6, §13).
-  deferNotify(() => alertLowStock(order.id, menuItems.map((m) => m.id)));
-
   // Now apply it for real. The pre-check above priced it; this is the write
   // that decides, and it re-derives the amount from the rows just inserted.
   //
-  // A failure here is a race the pre-check cannot cover — the customer's last
-  // allowed use of the code landed on another request in between, or the
-  // campaign hit its global cap. The order is already real and cannot be
-  // unwound, so it proceeds at full price rather than being abandoned. The
-  // customer is not misled: the Order returned below carries the actual
-  // discount (zero) and the success screen shows the actual total.
+  // A refusal here is a race the pre-check cannot cover — the last use of the
+  // code landed on another request in between. The customer agreed to the price
+  // with the code, so the order is cancelled before anyone has heard of it, the
+  // way a refused wallet spend is below, and they are told why. Cancelling puts
+  // the stock back (0062) and, had the code been taken after all with the answer
+  // lost, gives its use back (0161 counts no cancelled order).
   if (wantsCoupon) {
-    const { data: applied } = await supabase.rpc("apply_coupon_to_order", {
+    const { data: applied, error: couponError } = await supabase.rpc("apply_coupon_to_order", {
       oid: order.id,
       coupon: wantsCoupon,
     });
-    const result = applied as { ok?: boolean } | null;
-    if (!result?.ok) {
-      console.warn(
-        `[orders] coupon ${wantsCoupon} passed pre-check but was refused for order ${order.id}`,
-      );
+    const result = applied as { ok?: boolean; error?: string; minOrder?: number } | null;
+    // `already_applied` on an order this request just made is this same code: an
+    // earlier send of this very call went through.
+    if (!result?.ok && result?.error !== "already_applied") {
+      await discardHalfMadeOrder(order.id, { freeIdempotencyKey: true });
+      if (couponError) throw couponError;
+      throw new CouponRejected((result?.error ?? "invalid") as CouponFailure, result?.minOrder);
     }
   }
 
@@ -1021,6 +1018,11 @@ export async function createOrder(
     address: input.address,
   });
 
+  // Dishes this order took to (or below) their low-stock level: tell the
+  // kitchen once, not on every order (requirements §7.6, §13). Only now that the
+  // order stands: a refused code or refused points put the stock back.
+  deferNotify(() => alertLowStock(order.id, menuItems.map((m) => m.id)));
+
   // Announce it. Fire-and-forget by contract (order-events swallows its own
   // failures), and deliberately not awaited as a pair with the insert: the
   // order is already real, and a push outage must not fail a placed order.
@@ -1039,6 +1041,54 @@ export async function createOrder(
   return created;
 }
 
+/**
+ * A shop that is switched off is hidden from customers, and its name went with it:
+ * past orders and receipts read "Restaurant". These are orders the caller may
+ * already see, so only the name and picture are filled in, never a link to the shop.
+ */
+async function withHiddenShopNames(orders: Order[]): Promise<Order[]> {
+  const missing = [
+    ...new Set(orders.filter((o) => !o.restaurants && o.restaurant_id).map((o) => o.restaurant_id as string)),
+  ];
+  if (!missing.length) return orders;
+  try {
+    const { data, error } = await createAdminClient()
+      .from("restaurants")
+      .select("id, name, image_url, accent_tint")
+      .in("id", missing);
+    if (error || !data) return orders;
+    const byId = new Map(data.map((r) => [r.id as string, r]));
+    return orders.map((o) => {
+      const r = o.restaurants ? undefined : byId.get(o.restaurant_id as string);
+      return r
+        ? ({ ...o, restaurants: { slug: "", name: r.name, image_url: r.image_url, accent_tint: r.accent_tint } } as unknown as Order)
+        : o;
+    });
+  } catch {
+    return orders;
+  }
+}
+
+/** Shop name and picture by order id, for the caller's own orders only (RLS picks them). */
+export async function shopNamesForOrders(
+  ids: string[]
+): Promise<Record<string, { name: string; image: string | null; accent: string | null }>> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("orders").select("id, restaurant_id").in("id", ids);
+  if (error) throw error;
+  const shopIds = [...new Set((data ?? []).flatMap((o) => (o.restaurant_id ? [o.restaurant_id as string] : [])))];
+  if (!shopIds.length) return {};
+  const shops = await createAdminClient().from("restaurants").select("id, name, image_url, accent_tint").in("id", shopIds);
+  if (shops.error) throw shops.error;
+  const byId = new Map((shops.data ?? []).map((r) => [r.id as string, r]));
+  return Object.fromEntries(
+    (data ?? []).flatMap((o) => {
+      const r = byId.get(o.restaurant_id as string);
+      return r ? [[o.id as string, { name: r.name as string, image: r.image_url as string | null, accent: r.accent_tint as string | null }]] : [];
+    })
+  );
+}
+
 /** One order by id, or null if it doesn't exist OR isn't visible to the caller. */
 export async function getOrderById(id: string): Promise<Order | null> {
   const supabase = await createClient();
@@ -1055,7 +1105,7 @@ export async function getOrderById(id: string): Promise<Order | null> {
   const row = data;
   const restaurants = row.restaurants;
   const restaurant = Array.isArray(restaurants) ? restaurants[0] : restaurants;
-  return { ...row, restaurants: restaurant ?? null } as Order;
+  return (await withHiddenShopNames([{ ...row, restaurants: restaurant ?? null } as Order]))[0];
 }
 
 /**
@@ -1141,12 +1191,12 @@ export async function listMyOrders(
     return query.limit(limit).overrideTypes<Record<string, unknown>[]>();
   });
 
-  return (data ?? []).map((row) => {
+  return withHiddenShopNames((data ?? []).map((row) => {
     const record = row as Record<string, unknown>;
     const restaurants = record.restaurants;
     const restaurant = Array.isArray(restaurants)
       ? restaurants[0]
       : restaurants;
     return { ...record, restaurants: restaurant ?? null } as Order;
-  });
+  }));
 }

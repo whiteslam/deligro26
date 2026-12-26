@@ -129,7 +129,7 @@ export async function saveBannerAction(
     }
   } catch (err) {
     if (err instanceof BannerStyleNotMigratedError) {
-      return { ok: false, error: "This style can't be saved until database update 0210 is applied. Choose Melt in for now." };
+      return { ok: false, error: "This style can't be saved until database update 0219 is applied. Choose Melt in for now." };
     }
     return { ok: false, error: "Couldn't save the campaign. Try again." };
   }
