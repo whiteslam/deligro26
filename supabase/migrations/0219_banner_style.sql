@@ -1,7 +1,7 @@
 -- ============================================================
 -- 0219 — A banner remembers its style
 -- ------------------------------------------------------------
--- STATUS: PENDING APPROVAL — not applied to any database.
+-- STATUS: applied to the live database on 2026-12-26.
 -- Deploy order: any time after 0014. The website works either way: without this
 -- column every banner is drawn in the default style, and choosing another is refused
 -- with a message instead of being lost. Restart (redeploy) after applying: a running
