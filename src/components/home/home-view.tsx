@@ -20,6 +20,10 @@ import { HomeHeader, type SavedAddress } from "@/components/home/home-header";
 import { ActiveOrderStrip } from "@/components/home/active-order-strip";
 import { CategoryStrip } from "@/components/home/category-strip";
 import { PromoBannerCarousel } from "@/components/home/promo-banner-carousel";
+import { ThemedHero, ThemedPicks } from "@/components/home/themed-hero";
+import { themeFont } from "@/components/home/theme-font";
+import type { HomeTheme } from "@/lib/themes/home-theme";
+import { cn } from "@/lib/utils/cn";
 import { DishCard } from "@/components/search/dish-card";
 import { RestaurantCard } from "@/components/shared/restaurant-card";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -38,6 +42,7 @@ export function HomeView({
   categories,
   catalogFailed = false,
   rotationSeed,
+  theme = null,
 }: Readonly<{
   savedAddress: SavedAddress | null;
   restaurants: Restaurant[];
@@ -55,6 +60,8 @@ export function HomeView({
    * never disagree about which day it is.
    */
   rotationSeed?: string;
+  /** Today's look, or null for the plain page (both switches off). */
+  theme?: HomeTheme | null;
 }>) {
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
@@ -108,7 +115,10 @@ export function HomeView({
   );
 
   return (
-    <>
+    <div
+      className={cn(theme && ["home-themed", themeFont.variable])}
+      data-home-theme={theme?.id}
+    >
       {/* The page's only h1 — the visible headings below are all h2 sections. */}
       <h1 className="sr-only">Food delivery in Bemetara</h1>
       <HomeHeader
@@ -125,14 +135,18 @@ export function HomeView({
           correction={correction}
         />
       ) : (
+        <>
+        {theme ? <ThemedHero theme={theme} banners={banners} /> : null}
         <div className="space-y-6 pt-3">
           {activeOrders.length ? (
             <div className="space-y-3 px-4">
               {activeOrders.map((o) => (
-                <ActiveOrderStrip key={o.id} order={o} />
+                <ActiveOrderStrip key={o.id} order={o} theme={theme?.id} />
               ))}
             </div>
           ) : null}
+
+          {theme ? <ThemedPicks theme={theme} categories={categories} /> : null}
 
           <section className="space-y-3">
             <h2 className="px-4 text-heading">
@@ -156,7 +170,8 @@ export function HomeView({
             </div>
           </Section>
 
-          {banners.length ? (
+          {/* With a theme on, the ads are in the hero above. Never both. */}
+          {banners.length && !theme ? (
             <PromoBannerCarousel banners={banners} placement="home_hero" />
           ) : null}
 
@@ -200,8 +215,9 @@ export function HomeView({
             Freshly made, delivered warm.
           </p>
         </div>
+        </>
       )}
-    </>
+    </div>
   );
 }
 

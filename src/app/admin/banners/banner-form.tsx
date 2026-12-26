@@ -5,8 +5,13 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { fieldCls, labelCls } from "@/components/ui/field";
 import { PromoBannerCarousel } from "@/components/home/promo-banner-carousel";
+import { ThemeStage } from "@/components/home/themed-hero";
+import { ThemeSubject } from "@/components/home/theme-art";
+import { themeFont } from "@/components/home/theme-font";
+import { BANNER_STYLES, DEFAULT_BANNER_STYLE, drawnStyle, type BannerStyle } from "@/lib/banner-styles";
 import { saveBannerAction, type ActionResult } from "./actions";
 import { LIVE_PLACEMENTS, LIVE_TARGETS, PLACEMENT_LABEL, bannerShowsAnywhere, isLiveTarget } from "@/lib/banner-placements";
+import type { HomeThemeId } from "@/lib/themes/home-theme";
 import { isoToIstLocal } from "@/lib/utils/ist-time";
 import type { Banner, BannerKind, BannerStatus, BannerTargetType } from "@/types";
 
@@ -42,9 +47,74 @@ function Labeled({
   );
 }
 
+function ThemedPreview({
+  id,
+  banner,
+  className = "",
+}: Readonly<{ id: HomeThemeId; banner: Banner; className?: string }>) {
+  return (
+    <div className={`theme-preview overflow-hidden ${themeFont.variable} ${className}`} data-home-theme={id}>
+      <ThemeStage id={id}>
+        <PromoBannerCarousel
+          banners={[banner]}
+          placement="preview"
+          analytics={false}
+          adTag={id === "everyday" ? "Your Saturday" : "New Year"}
+          adArt={<ThemeSubject id={id} className="absolute inset-0 size-full" />}
+        />
+      </ThemeStage>
+    </div>
+  );
+}
+
+/** Every style drawn small with this very ad, so the choice is made by looking. */
+function StylePicker({
+  preview,
+  value,
+  onChange,
+}: Readonly<{ preview: Banner; value: BannerStyle; onChange: (s: BannerStyle) => void }>) {
+  const chosen = BANNER_STYLES.find((s) => s.id === value) ?? BANNER_STYLES[0];
+  const needsPhoto = drawnStyle(value, Boolean(preview.imageUrl)) !== value;
+  return (
+    <fieldset className="card space-y-4 p-5">
+      <legend className="sr-only">Style</legend>
+      <h2 className="text-heading text-[15px]" aria-hidden>
+        Style
+      </h2>
+      <div className="grid grid-cols-4 gap-3">
+        {BANNER_STYLES.map((s) => (
+          <label key={s.id} className="block cursor-pointer space-y-1.5">
+            <input
+              type="radio"
+              name="style"
+              value={s.id}
+              checked={value === s.id}
+              onChange={() => onChange(s.id)}
+              className="peer sr-only"
+            />
+            <span className="block overflow-hidden rounded-[var(--c-r)] ring-2 ring-transparent ring-offset-2 ring-offset-surface peer-checked:ring-accent peer-focus-visible:ring-ink">
+              {/* Drawn at a phone's width and scaled down. A picture, not a control. */}
+              <span className="banner-style-thumb pointer-events-none block" inert aria-hidden>
+                <ThemedPreview id="newyear" banner={{ ...preview, style: s.id }} />
+              </span>
+            </span>
+            <span className="block text-[13px] font-medium text-muted peer-checked:font-semibold peer-checked:text-ink">
+              {s.label}
+            </span>
+          </label>
+        ))}
+      </div>
+      <p className="text-xs text-muted">
+        {chosen.hint} {needsPhoto ? "Add a photo first: without one it is drawn as Melt in. " : ""}
+        Styles show while a home theme is on.
+      </p>
+    </fieldset>
+  );
+}
+
 /**
- * Create/edit a campaign. The right rail renders a live preview through the very
- * same `PromoBannerCarousel` the customer sees, so "what you configure" and
+ * Create/edit a campaign. The right rail previews it plain and in each home theme,
+ * through the very same `PromoBannerCarousel` the customer sees, so "what you configure" and
  * "what ships" can't drift.
  */
 export function BannerForm({ banner }: Readonly<{ banner?: Banner }>) {
@@ -64,6 +134,7 @@ export function BannerForm({ banner }: Readonly<{ banner?: Banner }>) {
   const [kind, setKind] = useState<BannerKind>(banner?.kind ?? "internal");
   const [tint, setTint] = useState(banner?.tint ?? TINTS[0]);
   const [glyph, setGlyph] = useState(banner?.glyph ?? "🎉");
+  const [style, setStyle] = useState<BannerStyle>(banner?.style ?? DEFAULT_BANNER_STYLE);
   const [imageUrl, setImageUrl] = useState(banner?.imageUrl ?? "");
   const [sponsorName, setSponsorName] = useState(banner?.sponsorName ?? "");
   // An old banner may hold a link type that goes nowhere. It opens on a working
@@ -92,8 +163,9 @@ export function BannerForm({ banner }: Readonly<{ banner?: Banner }>) {
       tint,
       glyph: glyph || undefined,
       sponsorName: kind === "sponsored" ? sponsorName || "Sponsor" : undefined,
+      style,
     }),
-    [headline, description, ctaLabel, kind, tint, glyph, imageUrl, sponsorName]
+    [headline, description, ctaLabel, kind, tint, glyph, imageUrl, sponsorName, style]
   );
 
   const target = LIVE_TARGETS.find((t) => t.id === targetType);
@@ -195,6 +267,8 @@ export function BannerForm({ banner }: Readonly<{ banner?: Banner }>) {
             <input type="hidden" name="tint" value={tint} />
           </div>
         </section>
+
+        <StylePicker preview={preview} value={style} onChange={setStyle} />
 
         <section className="card space-y-4 p-5">
           <h2 className="text-heading text-[15px]">Type &amp; destination</h2>
@@ -371,9 +445,15 @@ export function BannerForm({ banner }: Readonly<{ banner?: Banner }>) {
           />
         </div>
         <p className="text-xs text-muted">
-          The customer sees this exact component. Sponsored campaigns show the
-          badge automatically.
+          With both home themes switched off. Sponsored campaigns show the badge
+          automatically.
         </p>
+        {(["everyday", "newyear"] as const).map((id) => (
+          <div key={id} className="space-y-1.5">
+            <p className={labelCls}>{id === "everyday" ? "In the Everyday theme" : "In the New Year theme"}</p>
+            <ThemedPreview id={id} banner={preview} className="rounded-3xl border border-line" />
+          </div>
+        ))}
       </aside>
     </div>
   );

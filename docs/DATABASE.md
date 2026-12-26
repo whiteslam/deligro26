@@ -1429,7 +1429,7 @@ where r.slug = 'burger-republic';
 | Customer catalog | `src/lib/data-access/restaurants.ts` | — |
 | Place order | `src/lib/data-access/orders.ts` | `POST /api/orders` |
 | Manager board + dispatch | `src/lib/data-access/manager-orders.ts` | `src/app/manager/actions.ts` |
-| Phone order desk | `src/lib/data-access/manager-phone-orders.ts` | `src/app/manager/new-order/actions.ts` |
+| Phone order desk | `src/lib/data-access/manager-phone-orders.ts` | `src/app/manager/new-order/actions.ts`, `/api/manager/phone-orders` (Manager app) |
 | Vendor kitchen board | `src/lib/data-access/vendor-orders.ts` | `PATCH /api/orders/[id]/status` |
 | Vendor menu toggle | `src/lib/data-access/vendor-menu.ts` | `PATCH /api/vendor/menu/[id]/availability` |
 | Vendor earnings | `src/lib/data-access/vendor-earnings.ts` | — |

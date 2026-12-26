@@ -219,8 +219,16 @@ for (const [key, w] of Object.entries(CUSTOMER_WIRING)) {
   check(`${key} is hidden in the app`, missingApp.length === 0, missingApp.join(", "));
   if (w.sql) check(`${key} holds in the database (0201)`, sql0201.includes(`'${key}'`));
 }
+// Looks, not features: there is no action for the server to refuse, and the Flutter
+// app has no themes yet, which each switch says. Covered by test:home-themes.
+const LOOK_ONLY = ["customer.everyday_theme", "customer.festival_themes"];
+for (const key of LOOK_ONLY) {
+  check(`${key} is read by Home, and says it is website only`,
+    src("src/app/(customer)/page.tsx").includes(`customerFeatureOn("${key}")`) &&
+      /Website only/.test(featuresFor("customer").find((f) => f.key === key)?.offMeans ?? ""));
+}
 check("every customer switch with a feature behind it is in this table",
-  featuresFor("customer").every((f) => f.pending || CUSTOMER_WIRING[f.key]));
+  featuresFor("customer").every((f) => f.pending || CUSTOMER_WIRING[f.key] || LOOK_ONLY.includes(f.key)));
 check("both profile routes check the customer switch",
   src("src/app/api/profile/route.ts").includes("customerProfileEditBlocked") && src("src/app/api/profile/avatar/route.ts").includes("customerProfileEditBlocked"));
 check("/api/me sends the switches, to a guest too",

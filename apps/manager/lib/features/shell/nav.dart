@@ -91,6 +91,7 @@ List<TabDef> tabsFor(ManagerMe me) =>
 
 /// The permission a path needs, or null. Sub-paths inherit their parent's.
 String? permissionFor(String path) {
+  if (path == '/new-order') return 'manager.phone_orders';
   if (path == '/stats') return 'manager.reports.view';
   if (path == '/more/vendors/new') return 'manager.vendors.onboard';
   if (path == '/more/riders/new') return 'manager.riders.onboard';

@@ -23,6 +23,7 @@ import 'features/live/exceptions_screen.dart';
 import 'features/live/live_screen.dart';
 import 'features/more/more_screen.dart';
 import 'features/more/privacy_screen.dart';
+import 'features/orders/new_order_screen.dart';
 import 'features/orders/order_detail_screen.dart';
 import 'features/orders/orders_screen.dart';
 import 'features/products/bulk_stock_screen.dart';
@@ -390,6 +391,11 @@ final routerProvider = Provider<GoRouter>((ref) {
       // Back, deep links, TalkBack and the keyboard have nothing to reach.
       GoRoute(path: updateRequiredPath, builder: (_, _) => const UpdateRequiredScreen()),
       GoRoute(path: '/login', builder: (_, _) => const LoginScreen()),
+      GoRoute(
+        path: newOrderPath,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (_, _) => const NewOrderScreen(),
+      ),
       GoRoute(
         path: '/stats',
         builder: (_, state) => StatsScreen(

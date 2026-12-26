@@ -23,3 +23,12 @@ export const THEME_BG = {
   dark: "#0f1215",
 } as const;
 
+/**
+ * The same tag's colour while a themed Home is on screen: the top of its header,
+ * `--theme-top` in globals.css. `scripts/qa/home-themes.ts` asserts they match.
+ */
+export const HOME_THEME_BAR = {
+  everyday: { light: "#f6b02a", dark: "#4a230a" },
+  newyear: { light: "#0c1f4d", dark: "#0c1f4d" },
+} as const;
+

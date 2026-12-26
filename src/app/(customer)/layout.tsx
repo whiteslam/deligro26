@@ -10,6 +10,8 @@ import { SplashScreen } from "@/components/shared/splash-screen";
 import { OneSignalInit } from "@/components/notifications/onesignal-init";
 import { ChargesConfigProvider } from "@/components/providers/charges-config-provider";
 import { DeliveryAreaProvider } from "@/components/providers/delivery-area-provider";
+import { FestivalGreetingProvider } from "@/components/home/festival-greeting";
+import { festivalGreeting } from "@/lib/themes/home-theme";
 import { getProfile } from "@/lib/auth";
 import { getSettings } from "@/lib/settings";
 import { pickRole } from "@/lib/features/catalog";
@@ -77,7 +79,10 @@ export default async function CustomerLayout({
   const settings = await getSettings();
   const everyone = pickRole("customer", await flagsRead);
 
+  const greeting = festivalGreeting(new Date(), everyone["customer.festival_themes"] === true);
+
   return (
+      <FestivalGreetingProvider greeting={greeting}>
       <CustomerFeaturesProvider everyone={everyone}>
       <ChargesConfigProvider
         config={{
@@ -116,5 +121,6 @@ export default async function CustomerLayout({
         </DeliveryAreaProvider>
       </ChargesConfigProvider>
       </CustomerFeaturesProvider>
+      </FestivalGreetingProvider>
   );
 }

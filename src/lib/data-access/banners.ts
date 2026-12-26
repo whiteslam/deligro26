@@ -1,6 +1,8 @@
 import "server-only";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { columnKnownMissing, isMissingColumn, rememberColumn } from "@/lib/data-access/schema-probe";
+import { DEFAULT_BANNER_STYLE, toBannerStyle, type BannerStyle } from "@/lib/banner-styles";
 import { addDays, istDay, istDayStartIso } from "@/lib/rider/earnings-math";
 import type {
   Banner,
@@ -57,6 +59,53 @@ interface BannerRow {
   clicks: number | null;
   conversions: number | null;
   orders_count: number | null;
+  /** Absent before migration 0210. */
+  style?: string | null;
+}
+
+const STYLE_COLUMN = "banners.style";
+
+/**
+ * Read banners with their style, or without it where 0210 isn't applied. The retry must
+ * come before `isMissingTable`, which also matches "column … does not exist": taking that
+ * for a missing table would put the demo banners on the live home page.
+ */
+async function withStyleColumn<R extends { error: { code?: string } | null }>(
+  run: (columns: string) => PromiseLike<R>
+): Promise<R> {
+  if (!columnKnownMissing(STYLE_COLUMN)) {
+    const res = await run(`${SELECT}, style`);
+    if (!isMissingColumn(res.error)) {
+      if (!res.error) rememberColumn(STYLE_COLUMN, true);
+      return res;
+    }
+    rememberColumn(STYLE_COLUMN, false);
+  }
+  return run(SELECT);
+}
+
+/** A style other than the default was chosen and the database can't hold it yet. */
+export class BannerStyleNotMigratedError extends Error {
+  constructor() {
+    super("banner_style_not_migrated");
+    this.name = "BannerStyleNotMigratedError";
+  }
+}
+
+/**
+ * Write a banner row, leaving the style out where 0210 isn't applied. Only the default
+ * may be left out: dropping a style someone chose would look like a save that worked.
+ */
+async function writeWithStyle<R extends { error: { code?: string } | null }>(
+  style: BannerStyle | undefined,
+  run: (extra: { style?: BannerStyle }) => PromiseLike<R>
+): Promise<R> {
+  if (style === undefined) return run({});
+  const res = await run({ style });
+  // PGRST204: the API doesn't know the column. 42703: Postgres doesn't.
+  if (res.error?.code !== "PGRST204" && !isMissingColumn(res.error)) return res;
+  if (style !== DEFAULT_BANNER_STYLE) throw new BannerStyleNotMigratedError();
+  return run({});
 }
 
 /**
@@ -113,6 +162,7 @@ function mapBanner(row: BannerRow): Banner {
     tint: row.tint ?? "linear-gradient(135deg,#f2a71b,#d98600)",
     glyph: row.glyph ?? undefined,
     sponsorName: row.sponsor_name ?? undefined,
+    style: toBannerStyle(row.style),
     targeting: {
       cities: row.target_cities ?? [],
       zones: row.target_zones ?? [],
@@ -137,19 +187,21 @@ export async function listActiveBannersFromDb(
   const supabase = await createClient();
   // RLS already restricts rows to active + in-window; we only add placement and
   // ordering. `.contains` matches rows whose placements array holds this value.
-  const { data, error } = await supabase
-    .from("banners")
-    .select(SELECT)
-    .contains("placements", [placement])
-    .order("priority", { ascending: false })
-    .order("display_order", { ascending: true });
+  const { data, error } = await withStyleColumn((columns) =>
+    supabase
+      .from("banners")
+      .select(columns)
+      .contains("placements", [placement])
+      .order("priority", { ascending: false })
+      .order("display_order", { ascending: true })
+  );
 
   if (error) {
     if (isMissingTable(error)) throw new BannersNotMigratedError();
     return [];
   }
   if (!data) return [];
-  return withLiveShops(supabase, (data as BannerRow[]).map(mapBanner));
+  return withLiveShops(supabase, (data as unknown as BannerRow[]).map(mapBanner));
 }
 
 /**
@@ -179,19 +231,21 @@ async function withLiveShops(
 /** Every campaign, any status — the Admin list. Empty for non-admins. */
 export async function listAllBannersFromDb(): Promise<Banner[]> {
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("banners")
-    .select(SELECT)
-    .order("status", { ascending: true })
-    .order("priority", { ascending: false })
-    .order("display_order", { ascending: true });
+  const { data, error } = await withStyleColumn((columns) =>
+    supabase
+      .from("banners")
+      .select(columns)
+      .order("status", { ascending: true })
+      .order("priority", { ascending: false })
+      .order("display_order", { ascending: true })
+  );
 
   if (error) {
     if (isMissingTable(error)) throw new BannersNotMigratedError();
     return [];
   }
   if (!data) return [];
-  return (data as BannerRow[]).map(mapBanner);
+  return (data as unknown as BannerRow[]).map(mapBanner);
 }
 
 /** Views and clicks across all campaigns: seven IST days, oldest first, and the seven before. */
@@ -238,18 +292,16 @@ export async function getBannerActivity(now: Date = new Date()): Promise<BannerA
 
 export async function getBannerFromDb(id: string): Promise<Banner | null> {
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("banners")
-    .select(SELECT)
-    .eq("id", id)
-    .maybeSingle();
+  const { data, error } = await withStyleColumn((columns) =>
+    supabase.from("banners").select(columns).eq("id", id).maybeSingle()
+  );
 
   if (error) {
     if (isMissingTable(error)) throw new BannersNotMigratedError();
     return null;
   }
   if (!data) return null;
-  return mapBanner(data as BannerRow);
+  return mapBanner(data as unknown as BannerRow);
 }
 
 /**
@@ -286,6 +338,7 @@ export type BannerInput = {
   tint: string;
   glyph?: string | null;
   sponsorName?: string | null;
+  style?: BannerStyle;
   /**
    * Saved but never used to filter what a customer sees, so the form no longer
    * asks. Left undefined the columns keep what they hold; a copy carries them over.
@@ -330,13 +383,15 @@ function toRow(input: BannerInput) {
 /** `id` lets the caller name the row in the audit log before it exists. */
 export async function createBanner(input: BannerInput, id?: string): Promise<string> {
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("banners")
-    .insert({ ...toRow(input), ...(id ? { id } : {}) })
-    .select("id")
-    .single();
+  const { data, error } = await writeWithStyle(input.style, (extra) =>
+    supabase
+      .from("banners")
+      .insert({ ...toRow(input), ...extra, ...(id ? { id } : {}) })
+      .select("id")
+      .single()
+  );
   if (error) throw error;
-  return data.id as string;
+  return data!.id as string;
 }
 
 export async function updateBanner(
@@ -344,10 +399,9 @@ export async function updateBanner(
   input: BannerInput
 ): Promise<void> {
   const supabase = await createClient();
-  const { error } = await supabase
-    .from("banners")
-    .update(toRow(input))
-    .eq("id", id);
+  const { error } = await writeWithStyle(input.style, (extra) =>
+    supabase.from("banners").update({ ...toRow(input), ...extra }).eq("id", id)
+  );
   if (error) throw error;
 }
 
@@ -386,6 +440,7 @@ export async function duplicateBanner(id: string, newId?: string): Promise<strin
     tint: existing.tint,
     glyph: existing.glyph ?? null,
     sponsorName: existing.sponsorName ?? null,
+    style: existing.style,
     targetCities: existing.targeting?.cities ?? [],
     targetZones: existing.targeting?.zones ?? [],
     targetSegments: existing.targeting?.segments ?? [],

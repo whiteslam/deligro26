@@ -12,6 +12,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/alert_bell.dart';
 import '../../widgets/async_view.dart';
 import '../../widgets/zone_picker.dart';
+import '../orders/new_order_screen.dart';
 import 'dashboard_grid.dart';
 
 /// Home: greeting and the eighteen-figure dashboard (§1). A
@@ -72,6 +73,31 @@ class HomeScreen extends ConsumerWidget {
                   ),
                 ),
               ),
+              // Above the figures: a ringing phone is the one thing here that can't wait.
+              if (!noZones && (me?.can('manager.phone_orders') ?? false))
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                  sliver: SliverToBoxAdapter(
+                    child: Material(
+                      color: c.surface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(radiusBlock),
+                        side: BorderSide(color: c.line),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: ListTile(
+                        key: const Key('home-new-order'),
+                        leading: Icon(Icons.add_call, color: c.accent),
+                        title: Text('Take a phone order',
+                            style: TextStyle(fontWeight: FontWeight.w700, color: c.ink)),
+                        subtitle: Text('For a customer who called. They can track it in their app',
+                            style: TextStyle(fontSize: 12.5, color: c.muted)),
+                        trailing: Icon(Icons.chevron_right_rounded, color: c.muted),
+                        onTap: () => context.push(newOrderPath),
+                      ),
+                    ),
+                  ),
+                ),
               if (!noZones)
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),

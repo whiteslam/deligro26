@@ -1131,6 +1131,448 @@ button.card:active {
   animation: loc-drift 9s ease-in-out infinite reverse;
 }
 
+/* ---------- Home themes ----------
+   Everyday and festival looks for the customer Home (src/lib/themes/home-theme.ts).
+   The colours are set on the shell, not on the page, because three things outside
+   the page wear them: the scroller's notch strip, the frame's status bar and the
+   header. `--theme-top` is also HOME_THEME_BAR in lib/theme-colors.ts.
+   Text contrast is checked by `npm run test:home-themes`. */
+.app-shell:has([data-home-theme="everyday"]),
+.theme-preview[data-home-theme="everyday"] {
+  --theme-top: #f6b02a;
+  --theme-end: #f58a1c;
+  --theme-ink: #2a1305;
+  --theme-head: var(--accent-ink);
+  --theme-ring: #f2a71b;
+  --theme-order-mark: #7a2306;
+  --theme-cta: #2a1305;
+  --theme-cta-ink: #ffe9c2;
+  --theme-tile: 20px;
+}
+[data-theme="dark"] .app-shell:has([data-home-theme="everyday"]) {
+  --theme-top: #4a230a;
+  --theme-end: #7a3510;
+  --theme-ink: #ffeccf;
+  --theme-order-mark: #ffc94d;
+  --theme-cta: #ffc94d;
+  --theme-cta-ink: #2a1305;
+}
+.app-shell:has([data-home-theme="newyear"]),
+.theme-preview[data-home-theme="newyear"] {
+  --theme-top: #0c1f4d;
+  --theme-end: #17508a;
+  --theme-ink: #ffffff;
+  --theme-head: #17508a;
+  --theme-ring: #ffc94d;
+  --theme-order-mark: #ffc94d;
+  --theme-tile: 50%;
+  --theme-cta: #ffc94d;
+  --theme-cta-ink: #0c1f4d;
+}
+[data-theme="dark"] .app-shell:has([data-home-theme="newyear"]) {
+  --theme-head: #8cc4ff;
+}
+
+/* Top half only: the foot of the scroller, under the tab bar, stays the page. */
+.app-scroll:has(.home-themed) {
+  background: linear-gradient(var(--theme-top) 50%, var(--bg) 50%);
+}
+.home-themed {
+  background: var(--bg);
+}
+.app-shell:has(.home-themed) .status-bar {
+  background: var(--theme-top);
+  color: var(--theme-ink);
+}
+/* The splash covers the page, and the bar over it stays see-through. */
+.app-shell:has(.home-themed):has(.splash) .status-bar {
+  background: transparent;
+  color: #fff;
+}
+/* One ink for the header's text and icons; their tokens are re-pointed here so
+   HomeHeader needs no themed variant. The search field puts its own back. */
+.home-themed .app-header {
+  --muted: var(--theme-ink);
+  --blue: var(--theme-ink);
+  --accent: var(--theme-ink);
+  --accent-ink: var(--theme-ink);
+  --violet: var(--theme-ink);
+  background: var(--theme-top);
+  color: var(--theme-ink);
+}
+.home-themed .bolt-search {
+  --muted: #52585e;
+  background: var(--surface);
+}
+[data-theme="dark"] .home-themed .bolt-search {
+  --muted: #97a0a6;
+}
+.theme-stage {
+  position: relative;
+  height: 256px;
+  overflow: hidden;
+  /* Tucked a pixel under the header, so no hairline shows between them. */
+  margin-top: -1px;
+  background: linear-gradient(var(--theme-top), var(--theme-end));
+  color: var(--theme-ink);
+}
+.theme-title {
+  font-family: var(--font-festive), var(--font-inter), sans-serif;
+  font-size: 29px;
+  line-height: 1.04;
+  text-wrap: balance;
+}
+.home-themed .text-heading {
+  font-family: var(--font-festive), var(--font-inter), sans-serif;
+  font-size: 1.375rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--theme-head);
+}
+.theme-caption {
+  animation: theme-caption-in 0.45s ease both;
+}
+.theme-edge {
+  position: absolute;
+  inset: auto 0 -1px;
+  z-index: 3;
+  width: 100%;
+  height: 16px;
+  fill: var(--bg);
+  pointer-events: none;
+}
+/* Behind the slides, or (New Year's rooftops) in front of them. Never tappable. */
+.theme-scenery {
+  position: absolute;
+  inset: auto 0 0;
+  width: 100%;
+  pointer-events: none;
+}
+.theme-scenery-front {
+  z-index: 2;
+}
+/* An ad inside the scene. No card and no edge: the photo is masked on the three sides
+   that meet the ground, so whatever the ad's own colours are, it dissolves into it. */
+.theme-ad-photo {
+  position: absolute;
+  inset: 0 0 0 40%;
+  -webkit-mask-image: linear-gradient(90deg, transparent, rgb(0 0 0 / 0.1) 14%, rgb(0 0 0 / 0.5) 32%, #000 54%),
+    linear-gradient(transparent, #000 24%, #000 62%, transparent 92%);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(90deg, transparent, rgb(0 0 0 / 0.1) 14%, rgb(0 0 0 / 0.5) 32%, #000 54%),
+    linear-gradient(transparent, #000 24%, #000 62%, transparent 92%);
+  mask-composite: intersect;
+}
+.theme-ad-text {
+  position: absolute;
+  top: 10px;
+  left: 18px;
+  display: flex;
+  width: 52%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+}
+.theme-ad-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--theme-order-mark);
+}
+.theme-ad-tag svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+.theme-headline-mark {
+  display: block;
+  color: var(--theme-order-mark);
+}
+.theme-ad-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  max-width: 168px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+/* Narrow phones: a third headline line would put the button on the rooftops. */
+@media (max-width: 380px) {
+  .theme-ad-desc {
+    -webkit-line-clamp: 1;
+  }
+}
+.theme-title.is-long {
+  font-size: 23px;
+}
+.theme-ad-cta {
+  margin-top: 2px;
+  border-radius: 99px;
+  background: var(--theme-cta);
+  padding: 8px 16px;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--theme-cta-ink);
+}
+.theme-ad-sponsor {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  max-width: 42%;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--theme-top);
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* ---------- Ad styles (src/lib/banner-styles.ts) ----------
+   "blend" is the rules above. Each of these changes only what makes it itself. */
+.theme-ad {
+  position: relative;
+  height: 100%;
+}
+.theme-confetti {
+  fill: var(--theme-order-mark);
+  opacity: 0.55;
+}
+.theme-ad:is([data-style="plate"], [data-style="arch"]) .theme-ad-photo {
+  -webkit-mask-image: none;
+  mask-image: none;
+  border: 4px solid color-mix(in srgb, var(--theme-ring) 45%, #fff6df);
+}
+.theme-ad[data-style="plate"] .theme-ad-photo {
+  inset: 30px -10px auto auto;
+  width: 178px;
+  height: 178px;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 6px color-mix(in srgb, var(--theme-ring) 28%, transparent),
+    0 18px 30px -12px rgb(0 0 0 / 0.55);
+}
+/* Stands behind the rooftops, so it has no foot of its own. */
+.theme-ad[data-style="arch"] .theme-ad-photo {
+  inset: 38px 16px 0 auto;
+  width: 41%;
+  border-bottom: 0;
+  border-radius: 999px 999px 0 0;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--theme-ring) 28%, transparent);
+}
+.theme-ad[data-style="offer"] .theme-ad-photo {
+  left: 50%;
+  width: 50%;
+}
+.theme-ad[data-style="offer"] .theme-ad-text {
+  width: 62%;
+  gap: 5px;
+}
+.theme-ad[data-style="offer"] .theme-title {
+  font-size: 21px;
+}
+.theme-ad[data-style="offer"] .theme-headline-mark {
+  font-size: 46px;
+  line-height: 0.98;
+}
+.theme-ad[data-style="offer"] .theme-headline-mark.is-long {
+  font-size: 34px;
+}
+.theme-ad[data-style="offer"] .theme-ad-desc {
+  -webkit-line-clamp: 1;
+}
+/* Paper keeps its own colours in every theme: 9:1 for the words, 6:1 for the accent. */
+.theme-ad[data-style="ticket"] .theme-ad-text {
+  --theme-order-mark: #a4300b;
+  --theme-cta: #3a1608;
+  --theme-cta-ink: #fff3d9;
+  top: 12px;
+  left: 14px;
+  width: 57%;
+  gap: 5px;
+  padding: 11px 16px 13px 14px;
+  background: #fff3d9;
+  color: #3a1608;
+  transform: rotate(-2deg);
+  /* A row of bites down the right edge, like a torn stub. */
+  -webkit-mask: radial-gradient(circle 5px at 100% 50%, transparent 96%, #000) 0 0 / 100% 15px;
+  mask: radial-gradient(circle 5px at 100% 50%, transparent 96%, #000) 0 0 / 100% 15px;
+}
+.theme-ad[data-style="ticket"] .theme-title {
+  font-size: 23px;
+}
+.theme-ad[data-style="ticket"] .theme-ad-desc {
+  align-self: stretch;
+  max-width: none;
+  border-top: 1.5px dashed rgb(58 22 8 / 0.35);
+  padding-top: 6px;
+  -webkit-line-clamp: 1;
+}
+.theme-ad[data-style="full"] .theme-ad-photo {
+  /* Only the part above the words, so the whole dish is seen and not just its top. */
+  inset: 0 0 auto;
+  width: auto;
+  height: 138px;
+  -webkit-mask-image: linear-gradient(transparent, #000 14%, #000 62%, transparent 94%);
+  mask-image: linear-gradient(transparent, #000 14%, #000 62%, transparent 94%);
+}
+.theme-ad[data-style="full"] .theme-ad-text {
+  inset: 0;
+  width: auto;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 0 18px 66px;
+}
+.theme-ad[data-style="full"] :is(.theme-title, .theme-ad-tag) {
+  max-width: 58%;
+}
+.theme-ad[data-style="full"] .theme-title {
+  font-size: 25px;
+}
+.theme-ad[data-style="full"] .theme-ad-desc {
+  display: none;
+}
+.theme-ad[data-style="full"] .theme-ad-cta {
+  position: absolute;
+  right: 18px;
+  bottom: 70px;
+}
+.theme-ad[data-style="announce"] .theme-ad-text {
+  inset: 34px 18px auto;
+  width: auto;
+  align-items: center;
+  text-align: center;
+}
+.theme-ad[data-style="announce"] .theme-title {
+  font-size: 32px;
+}
+.theme-ad[data-style="announce"] .theme-ad-desc {
+  max-width: 280px;
+  -webkit-line-clamp: 1;
+}
+@media (max-width: 380px) {
+  .theme-ad[data-style="offer"] .theme-headline-mark {
+    font-size: 36px;
+  }
+  .theme-ad[data-style="offer"] .theme-headline-mark.is-long {
+    font-size: 28px;
+  }
+  .theme-ad[data-style="plate"] .theme-ad-photo {
+    width: 156px;
+    height: 156px;
+    right: -18px;
+  }
+}
+/* The style picker's small pictures: a phone-wide stage, scaled. */
+.banner-style-thumb {
+  width: 360px;
+  zoom: 0.36;
+}
+.theme-dots {
+  z-index: 4;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+}
+/* The shared 44px tap area is wider than the gap between dots, so each one covered
+   its neighbour and a tap chose the wrong slide. Tall, but no wider than its share. */
+.theme-dots > button.tap-target::after {
+  inset: -16px -3px;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  transform: none;
+}
+.theme-dots > button {
+  background: color-mix(in srgb, var(--theme-ink) 45%, transparent);
+}
+.theme-dots > button[aria-current="true"] {
+  background: var(--theme-ink);
+}
+/* The ongoing order, on the same ground as the stage above it. */
+.theme-order {
+  border: 1.5px solid var(--theme-ring);
+  background: linear-gradient(100deg, var(--theme-top), var(--theme-end));
+  color: var(--theme-ink);
+  box-shadow: 0 10px 22px -14px var(--theme-end);
+}
+.theme-order-art {
+  border: 1.5px solid color-mix(in srgb, var(--theme-ink) 30%, transparent);
+  background: color-mix(in srgb, var(--theme-ink) 10%, transparent);
+}
+.theme-order-dot {
+  background: var(--theme-order-mark);
+}
+.theme-order-step {
+  height: 4px;
+  flex: 1;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--theme-ink) 24%, transparent);
+}
+.theme-order-step.is-done {
+  background: var(--theme-order-mark);
+}
+.theme-pick {
+  border: 2.5px solid var(--theme-ring);
+  border-radius: 20px;
+}
+.home-themed [data-category] {
+  border: 2.5px solid var(--theme-ring);
+  border-radius: var(--theme-tile);
+}
+.theme-float {
+  animation: theme-float 5s ease-in-out infinite;
+}
+.theme-twinkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: theme-twinkle 2.6s ease-in-out infinite;
+}
+@keyframes theme-caption-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes theme-float {
+  50% {
+    transform: translate(3px, -6px);
+  }
+}
+@keyframes theme-twinkle {
+  50% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .theme-caption,
+  .theme-float,
+  .theme-twinkle {
+    animation: none;
+  }
+}
+.splash.splash-newyear {
+  background: linear-gradient(#0c1f4d, #17508a);
+}
+.splash-newyear .splash-brand {
+  top: 34%;
+}
+.splash-greeting {
+  margin-top: 26px;
+  font-family: var(--font-festive), var(--font-inter), sans-serif;
+  font-size: 32px;
+  line-height: 1.1;
+  text-align: center;
+  color: #fff;
+}
+
 /* ---------- Splash ----------
    Brand moment on cold start. Uses the theme tokens directly so it inherits
    whatever the pre-paint bootstrap set — no flash, correct in light and dark.

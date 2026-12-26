@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import type { Banner } from "@/types";
 import { bannerHref, bannerIsExternal } from "@/lib/banner-href";
+import { ThemedAd } from "@/components/home/themed-ad";
 import { PhotoTile } from "@/components/shared/photo-tile";
 import { cn } from "@/lib/utils/cn";
 
@@ -53,11 +54,29 @@ export function PromoBannerCarousel({
   banners,
   placement = "home_hero",
   analytics = true,
+  lead,
+  adTag,
+  adArt,
+  onLeadLeave,
 }: Readonly<{
   banners: Banner[];
   placement?: string;
   /** Set false for admin previews — renders identically, records nothing. */
   analytics?: boolean;
+  /**
+   * A first slide that is not an ad: the home theme's caption and drawing. It logs
+   * nothing, so an ad still counts as shown only once it has slid into view.
+   */
+  lead?: ReactNode;
+  /**
+   * Set inside a home theme's stage: the day's name, shown over each headline. The
+   * carousel then runs edge to edge and draws each ad into the scene, with no card.
+   */
+  adTag?: string;
+  /** The theme's drawing, for an ad that has no photo of its own. */
+  adArt?: ReactNode;
+  /** The lead slide has just gone out of view. */
+  onLeadLeave?: () => void;
 }>) {
   const scroller = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);
@@ -66,17 +85,21 @@ export function PromoBannerCarousel({
   // One impression per banner per mount.
   const impressed = useRef<Set<string>>(new Set());
 
-  const count = banners.length;
+  const themed = adTag !== undefined;
+  const hasLead = lead !== undefined;
+  /** How many slides come before the first ad. */
+  const offset = hasLead ? 1 : 0;
+  const count = banners.length + offset;
 
   const logImpression = useCallback(
     (i: number) => {
       if (!analytics) return;
-      const b = banners[i];
+      const b = banners[i - offset];
       if (!b || impressed.current.has(b.id)) return;
       impressed.current.add(b.id);
       track(b.id, "impression", placement);
     },
-    [banners, placement, analytics],
+    [banners, placement, analytics, offset],
   );
 
   // Derive the active index from scroll position — keeps dots in sync with a
@@ -104,11 +127,18 @@ export function PromoBannerCarousel({
     logImpression(index);
   }, [index, logImpression]);
 
+  const leadShown = useRef(hasLead);
+  useEffect(() => {
+    const now = hasLead && index === 0;
+    if (leadShown.current && !now) onLeadLeave?.();
+    leadShown.current = now;
+  }, [index, hasLead, onLeadLeave]);
+
   // Auto-advance. Cadence follows the *current* banner, clamped to 3–8s. Pauses
   // when the tab is hidden or the user is interacting; loops back to the start.
   useEffect(() => {
     if (count <= 1) return;
-    const current = banners[index];
+    const current = banners[index - offset];
     const ms = Math.min(MAX_MS, Math.max(MIN_MS, current?.autoSlideMs ?? 4500));
     const id = window.setInterval(() => {
       if (paused.current || document.hidden) return;
@@ -116,7 +146,7 @@ export function PromoBannerCarousel({
       goTo(next);
     }, ms);
     return () => window.clearInterval(id);
-  }, [index, count, banners, goTo]);
+  }, [index, count, banners, goTo, offset]);
 
   if (count === 0) return null;
 
@@ -124,9 +154,9 @@ export function PromoBannerCarousel({
   const release = () => (paused.current = false);
 
   return (
-    <div className="px-4">
+    <div className={themed ? "h-full" : "px-4"}>
       <div
-        className="relative"
+        className={cn("relative", themed && "h-full")}
         onMouseEnter={hold}
         onMouseLeave={release}
         onTouchStart={hold}
@@ -135,9 +165,15 @@ export function PromoBannerCarousel({
         <div
           ref={scroller}
           onScroll={onScroll}
-          className="no-scrollbar flex snap-x snap-mandatory overflow-x-auto scroll-smooth rounded-2xl"
+          className={cn(
+            "no-scrollbar flex snap-x snap-mandatory overflow-x-auto scroll-smooth",
+            themed ? "h-full" : "rounded-2xl",
+          )}
           style={{ scrollbarWidth: "none" }}
         >
+          {hasLead ? (
+            <div className="h-full w-full shrink-0 snap-start snap-always">{lead}</div>
+          ) : null}
           {banners.map((b, i) => (
             <BannerSlide
               key={b.id}
@@ -145,6 +181,8 @@ export function PromoBannerCarousel({
               // Only the first slide is guaranteed to be in the initial
               // viewport — later ones are lazy, same as everything else.
               priority={i === 0}
+              tag={adTag}
+              art={adArt}
               onCta={() => {
                 if (analytics) track(b.id, "click", placement);
               }}
@@ -153,12 +191,18 @@ export function PromoBannerCarousel({
         </div>
 
         {count > 1 ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center gap-1.5">
-            {banners.map((b, i) => (
+          <div
+            className={cn(
+              "pointer-events-none absolute flex justify-center gap-1.5",
+              themed ? "theme-dots" : "inset-x-0 bottom-3",
+            )}
+          >
+            {Array.from({ length: count }, (_, i) => (
               <button
-                key={b.id}
+                key={i}
                 type="button"
                 aria-label={`Go to slide ${i + 1}`}
+                aria-current={i === index}
                 onClick={() => goTo(i)}
                 className={cn(
                   "tap-target pointer-events-auto h-1.5 rounded-full bg-white/60 transition-colors duration-300",
@@ -177,14 +221,33 @@ function BannerSlide({
   banner,
   onCta,
   priority = false,
+  tag,
+  art,
 }: Readonly<{
   banner: Banner;
   onCta: () => void;
   priority?: boolean;
+  tag?: string;
+  art?: ReactNode;
 }>) {
   const href = bannerHref(banner);
   const external = bannerIsExternal(banner);
   const sponsored = banner.kind === "sponsored";
+
+  if (tag !== undefined) {
+    return (
+      <div className="h-full w-full shrink-0 snap-start snap-always">
+        <Link
+          href={href}
+          onClick={onCta}
+          {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+          className="block h-full"
+        >
+          <ThemedAd banner={banner} tag={tag} art={art} priority={priority} />
+        </Link>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full shrink-0 snap-start snap-always">

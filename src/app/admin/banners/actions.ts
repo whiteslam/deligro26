@@ -10,7 +10,9 @@ import { auditedChange } from "@/lib/data-access/ops-audit";
 import { istInputToIso } from "@/lib/utils/ist-time";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { formString } from "@/lib/utils/form-data";
+import { toBannerStyle } from "@/lib/banner-styles";
 import {
+  BannerStyleNotMigratedError,
   createBanner,
   deleteBanner,
   duplicateBanner,
@@ -61,6 +63,8 @@ function parse(form: FormData): BannerInput {
       kind === "sponsored"
         ? formString(form, "sponsorName").trim() || null
         : null,
+    // An unknown value becomes the default, never an error from the database.
+    style: toBannerStyle(form.get("style")),
     // Both typed in India time, whatever zone the server runs in.
     startsAt: istInputToIso(form.get("startsAt")),
     endsAt: istInputToIso(form.get("endsAt")),
@@ -109,7 +113,7 @@ export async function saveBannerAction(
   const problem = validate(input);
   if (problem) return { ok: false, error: problem };
 
-  const after = { name: input.name, status: input.status, placements: input.placements, target: input.targetType, starts_at: input.startsAt ?? null, ends_at: input.endsAt ?? null };
+  const after = { name: input.name, status: input.status, placements: input.placements, target: input.targetType, style: input.style, starts_at: input.startsAt ?? null, ends_at: input.endsAt ?? null };
   try {
     if (id) {
       await auditedChange(
@@ -123,7 +127,10 @@ export async function saveBannerAction(
         () => createBanner(input, newId)
       );
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof BannerStyleNotMigratedError) {
+      return { ok: false, error: "This style can't be saved until database update 0210 is applied. Choose Melt in for now." };
+    }
     return { ok: false, error: "Couldn't save the campaign. Try again." };
   }
 

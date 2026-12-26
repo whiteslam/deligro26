@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { requireRole } from "@/lib/auth";
+import { staffScopeFor } from "@/lib/auth/manager-api.server";
 import { getSettings } from "@/lib/settings";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import {
@@ -36,7 +37,7 @@ export default async function NewPhoneOrderPage() {
   // Switchable in Admin → Feature access; the server actions behind this
   // page check the same switch.
   if (!(await staffFeatureOn("manager.phone_orders"))) return <FeatureOffNotice title="Phone orders" />;
-  await requireRole(["manager", "admin"]);
+  const profile = await requireRole(["manager", "admin"]);
 
   let shops: OrderableShop[] = [];
   let ready = false;
@@ -46,7 +47,10 @@ export default async function NewPhoneOrderPage() {
 
   if (isSupabaseConfigured) {
     try {
-      [shops, ready] = await Promise.all([listOrderableShops(), phoneOrdersReady()]);
+      [shops, ready] = await Promise.all([
+        staffScopeFor(profile).then(listOrderableShops),
+        phoneOrdersReady(),
+      ]);
     } catch {
       failed = true;
     }

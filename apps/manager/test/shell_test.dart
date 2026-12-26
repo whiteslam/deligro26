@@ -20,6 +20,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show AuthClientOptions, SupabaseClient;
 
 import 'auth_test.dart' show meJson;
+import 'new_order_test.dart' show FakePhoneOrders;
 import 'stats_fixture.dart';
 
 class _FixedMe extends ManagerMeNotifier {
@@ -59,6 +60,7 @@ Future<void> _pumpApp(WidgetTester tester, ManagerMe me, {String at = '/'}) asyn
     ),
     managerMeProvider.overrideWith(() => _FixedMe(me)),
     dashboardProvider.overrideWith(_FixedDashboard.new),
+    phoneOrdersRepoProvider.overrideWithValue(FakePhoneOrders()),
     statsProvider.overrideWith((_) async => StatsData.fromJson(statsJson())),
   ]);
   addTearDown(container.dispose);
@@ -129,6 +131,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Statistics'), findsWidgets);
     expect(find.byKey(const Key('period-month')), findsOneWidget);
+  });
+
+  testWidgets('Home has no phone order row while its switch is off', (tester) async {
+    await _pumpApp(tester, _me());
+    expect(find.byKey(const Key('home-new-order')), findsNothing);
+  });
+
+  testWidgets('Home opens the phone order screen', (tester) async {
+    await _pumpApp(tester, _me(perms: {'manager.phone_orders': true}));
+    await tester.tap(find.byKey(const Key('home-new-order')));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Take a phone order'), findsWidgets);
+    expect(find.byKey(const Key('home-new-order')), findsNothing);
   });
 
   testWidgets('Home has no Statistics row without the reports permission', (tester) async {

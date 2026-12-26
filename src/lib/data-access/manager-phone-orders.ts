@@ -6,7 +6,7 @@ import { resolveAccountByPhone } from "@/lib/auth/customer-account";
 import { toE164 } from "@/lib/auth/phone";
 import { getVendorPaymentRules } from "@/lib/payments/vendor-rules";
 import { refusePayment } from "@/lib/payments/cod-rules";
-import { computeChargesWith, type OrderCharges } from "@/lib/pricing";
+import { computeChargesWith } from "@/lib/pricing";
 import { effectivePrice } from "@/lib/utils/cart";
 import { getSettings } from "@/lib/settings";
 import { shortOrderId } from "@/lib/utils/order-map";
@@ -20,6 +20,7 @@ import {
   rememberColumn,
 } from "@/lib/data-access/schema-probe";
 import type { Profile } from "@/lib/auth";
+import { scopeAllows, scopeZoneIds, type ManagerScope } from "@/lib/auth/manager-scope";
 import { deferNotify } from "@/lib/notifications/defer";
 import { foldIntoAddressLine, normalizeInstructions } from "@/lib/orders/instructions";
 import { writeWithColumnFallback } from "@/lib/data-access/column-fallback";
@@ -54,6 +55,10 @@ import { INSTRUCTIONS_COLUMN } from "@/lib/data-access/order-instructions";
  * Reads are ordinary RLS reads through the manager's own JWT. The catalog is
  * public, `profiles` is granted to managers by 0023, and routing either through
  * the service role would convert a deliberate limit into no limit.
+ *
+ * Two doors open onto this file: the website's /manager/new-order and the Manager
+ * app's /api/manager/phone-orders. Both pass the manager's zones, so an order can
+ * only be placed at a shop in one of them.
  */
 
 /** Set by 0029. Its absence is what `phoneOrdersReady()` reports. */
@@ -62,6 +67,8 @@ const CHANNEL_COLUMN = "orders.channel";
 /** A sane ceiling on one call's order — a typo in a qty box is not a 400-item order. */
 const MAX_QTY_PER_LINE = 50;
 const MAX_LINES = 40;
+
+const UNIQUE_VIOLATION = "23505";
 
 /* ------------------------------------------------------------------ *
  * Readiness
@@ -146,20 +153,19 @@ export interface OrderableShop {
 }
 
 /**
- * Every approved shop, open or not, alphabetically.
+ * Every approved shop in the manager's zones, open or not, alphabetically.
  *
  * Closed shops are listed and marked rather than hidden. An operator whose
  * caller has asked for a restaurant that isn't in the list has to work out
  * whether it is closed, unapproved or misspelled while somebody waits on the
  * line; saying "closed" is one word and answers it.
  */
-export async function listOrderableShops(): Promise<OrderableShop[]> {
+export async function listOrderableShops(scope: ManagerScope): Promise<OrderableShop[]> {
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("restaurants")
-    .select("slug, name, is_open")
-    .eq("approved", true)
-    .order("name");
+  const zones = scopeZoneIds(scope);
+  let query = supabase.from("restaurants").select("slug, name, is_open").eq("approved", true);
+  if (zones) query = query.in("zone_id", [...zones]);
+  const { data, error } = await query.order("name");
 
   if (error) throw error;
 
@@ -175,11 +181,18 @@ interface OrderableItem {
   price: number;
   category: string;
   veg: boolean;
+  /**
+   * Why this dish would be refused right now, or null. The same rules
+   * `placePhoneOrder` applies, answered while the caller is still choosing
+   * instead of after the whole order is typed in.
+   */
+  refusal: "needs_options" | "item_not_now" | "out_of_stock" | null;
 }
 
 export interface ShopMenu {
   slug: string;
   name: string;
+  /** Taking orders this minute: switched on, and inside its hours. */
   open: boolean;
   /** Sold-out dishes are dropped here — you cannot order what the kitchen hasn't got. */
   items: OrderableItem[];
@@ -193,7 +206,7 @@ export interface ShopMenu {
  * helps someone typing an order dictated down a phone. What helps is a flat,
  * searchable list of names and prices, which is what this is.
  */
-export async function getShopMenu(slug: string): Promise<ShopMenu | null> {
+export async function getShopMenu(scope: ManagerScope, slug: string): Promise<ShopMenu | null> {
   const supabase = await createClient();
   // Managers can read pending and hidden dishes (0146); the phone menu offers
   // only what a customer could order.
@@ -202,7 +215,7 @@ export async function getShopMenu(slug: string): Promise<ShopMenu | null> {
       supabase
         .from("restaurants")
         .select(
-          "slug, name, is_open, menu_items(id, external_id, name, price, discount_price, veg, available, category)"
+          "id, zone_id, slug, name, is_open, menu_items(id, external_id, name, price, discount_price, veg, available, category, stock_qty, available_days, available_from, available_to, menu_item_variants(available), menu_item_addon_groups(min_select))"
         )
         .eq("slug", slug)
         .eq("approved", true),
@@ -214,22 +227,28 @@ export async function getShopMenu(slug: string): Promise<ShopMenu | null> {
   if (!data) return null;
 
   const row = data as unknown as {
+    id: string;
+    zone_id: string | null;
     slug: string;
     name: string;
     is_open: boolean;
     menu_items:
-      | {
-          id: string;
-          external_id: string | null;
-          name: string;
-          price: number;
-          discount_price: number | null;
+      | (PricedMenuItem & {
           veg: boolean;
-          available: boolean;
           category: string | null;
-        }[]
+          menu_item_variants: { available: boolean }[] | null;
+          menu_item_addon_groups: { min_select: number }[] | null;
+        })[]
       | null;
   };
+  if (!scopeAllows(scope, row.zone_id)) return null;
+
+  // Hours, weekly off and holidays, as placePhoneOrder checks them. No answer
+  // leaves the shop's own switch as the only word, as it does there.
+  const { data: status, error: statusError } = await supabase.rpc("restaurant_status_now", {
+    p_restaurant: row.id,
+  });
+  const inHours = Boolean(statusError) || typeof status !== "string" || status === "open";
 
   const items = (row.menu_items ?? [])
     .filter((m) => m.available)
@@ -245,10 +264,22 @@ export async function getShopMenu(slug: string): Promise<ShopMenu | null> {
       price: effectivePrice(m.price, m.discount_price),
       category: m.category ?? "Menu",
       veg: m.veg,
+      refusal: needsOptions(m) ? ("needs_options" as const) : phoneDishRefusal(m, 1),
     }))
     .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
 
-  return { slug: row.slug, name: row.name, open: row.is_open, items };
+  return { slug: row.slug, name: row.name, open: row.is_open && inHours, items };
+}
+
+/** A size to pick, or an add-on group with a minimum: this desk sends no options. */
+function needsOptions(m: {
+  menu_item_variants: { available: boolean }[] | null;
+  menu_item_addon_groups: { min_select: number }[] | null;
+}): boolean {
+  return (
+    (m.menu_item_variants ?? []).some((v) => v.available) ||
+    (m.menu_item_addon_groups ?? []).some((g) => g.min_select > 0)
+  );
 }
 
 /* ------------------------------------------------------------------ *
@@ -275,13 +306,19 @@ export interface PhoneOrderInput {
    * address line.
    */
   note?: string;
+  /**
+   * One uuid per order the operator is typing, resent on every retry of it. An
+   * answer lost on a bad connection must not become two dinners at the door.
+   */
+  clientActionId?: string;
 }
 
 export interface PhoneOrderResult {
   orderId: string;
   /** The `#ABC12345` form the boards and notifications use. */
   code: string;
-  charges: OrderCharges;
+  /** What the rider collects, in rupees. */
+  total: number;
   customerName: string;
   /** True when this call brought a brand-new person onto the platform. */
   customerCreated: boolean;
@@ -309,6 +346,7 @@ export type PhoneOrderError =
   | "instructions_too_long"
   | "address_required"
   | "account_restricted"
+  | "order_in_progress"
   | "order_not_created";
 
 class PhoneOrderFailure extends Error {
@@ -337,6 +375,31 @@ export function phoneOrderErrorCode(err: unknown): PhoneOrderError | null {
  */
 async function assertProvenance(): Promise<void> {
   if (!(await phoneOrdersReady())) throw new PhoneOrderFailure("not_migrated");
+}
+
+/**
+ * The order this same submit already placed, or null. Asked by the caller's
+ * account and the operator, so a key can only ever find the operator's own order
+ * for that very customer.
+ */
+async function alreadyPlaced(
+  admin: ReturnType<typeof createAdminClient>,
+  actorId: string,
+  customerId: string,
+  key: string
+): Promise<{ id: string; total: number } | null> {
+  const { data, error } = await admin
+    .from("orders")
+    .select("id, total")
+    .eq("customer_id", customerId)
+    .eq("idempotency_key", key)
+    .eq("placed_by", actorId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) return null;
+  // The first request is still between the order and its dishes.
+  if (!(Number(data.total) > 0)) throw new PhoneOrderFailure("order_in_progress");
+  return { id: data.id as string, total: Number(data.total) };
 }
 
 /** At least one line, and no more than one call can sensibly dictate. */
@@ -461,6 +524,7 @@ function priceLines(
  */
 export async function placePhoneOrder(
   actor: Profile,
+  scope: ManagerScope,
   input: PhoneOrderInput
 ): Promise<PhoneOrderResult> {
   // AGENTS.md #5: createAdminClient() bypasses RLS, so an authorization check
@@ -488,6 +552,29 @@ export async function placePhoneOrder(
 
   const admin = createAdminClient();
 
+  // ---- a retry of an order that was placed ----------------------------
+  // Before the shop and dish checks: the kitchen may have closed, or sold its
+  // last plate to this very order, since the first request.
+  const key = input.clientActionId;
+  if (key) {
+    const { data: holder, error: holderError } = await admin
+      .from("profiles")
+      .select("id")
+      .eq("phone", phone)
+      .maybeSingle();
+    if (holderError) throw holderError;
+    const before = holder ? await alreadyPlaced(admin, actor.id, holder.id, key) : null;
+    if (before) {
+      return {
+        orderId: before.id,
+        code: `#${shortOrderId(before.id)}`,
+        total: before.total,
+        customerName: customerLabel(input.customerName, false),
+        customerCreated: false,
+      };
+    }
+  }
+
   // ---- the shop -------------------------------------------------------
   // Approved and open, exactly as createOrder requires. A manager is an
   // operator, not an override: a closed kitchen has said it cannot cook, and
@@ -497,13 +584,16 @@ export async function placePhoneOrder(
   // saying no, and taking the call may be the whole point of pausing the app.
   const { data: restaurant, error: shopError } = await admin
     .from("restaurants")
-    .select("id, name, is_open")
+    .select("id, name, is_open, zone_id")
     .eq("slug", input.restaurantSlug)
     .eq("approved", true)
     .maybeSingle();
 
   if (shopError) throw shopError;
-  if (!restaurant?.id) throw new PhoneOrderFailure("restaurant_not_found");
+  // A shop outside the manager's zones is answered as if it did not exist.
+  if (!restaurant?.id || !scopeAllows(scope, restaurant.zone_id)) {
+    throw new PhoneOrderFailure("restaurant_not_found");
+  }
   if (!restaurant.is_open) throw new PhoneOrderFailure("restaurant_closed");
   // 0062: hours, weekly off, holidays and "closed for a while", the same
   // status createOrder checks. The order-line guard that enforces it for an app
@@ -627,6 +717,7 @@ export async function placePhoneOrder(
         // guard the instant this statement commits.
         channel: "phone",
         placed_by: actor.id,
+        ...(key ? { idempotency_key: key } : {}),
       })
       .select("id")
       .single();
@@ -644,6 +735,19 @@ export async function placePhoneOrder(
   // 0162: Deligro suspended or restricted this caller's account.
   if (orderError && String((orderError as { message?: string }).message ?? "").includes("account_restricted")) {
     throw new PhoneOrderFailure("account_restricted");
+  }
+  // Two sends of one submit raced; the other one placed it (0049's unique index).
+  if (orderError?.code === UNIQUE_VIOLATION && key) {
+    const first = await alreadyPlaced(admin, actor.id, account.id, key);
+    if (first) {
+      return {
+        orderId: first.id,
+        code: `#${shortOrderId(first.id)}`,
+        total: first.total,
+        customerName: customerLabel(input.customerName, account.isNewUser),
+        customerCreated: account.isNewUser,
+      };
+    }
   }
   if (orderError) throw orderError;
   if (!order) throw new PhoneOrderFailure("order_not_created");
@@ -681,7 +785,7 @@ export async function placePhoneOrder(
   return {
     orderId: order.id,
     code: `#${shortOrderId(order.id)}`,
-    charges,
+    total: charges.total,
     customerName: customerLabel(input.customerName, account.isNewUser),
     customerCreated: account.isNewUser,
   };

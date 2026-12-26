@@ -3,6 +3,7 @@ import type { RateCard } from "@/lib/rider/earnings-math";
 /** Domain types for the Deligro customer app (static / mock phase). */
 
 import type { ShopStatus } from "@/lib/orders/order-options";
+import type { BannerStyle } from "@/lib/banner-styles";
 
 export type Cuisine =
   | "North Indian"
@@ -263,7 +264,7 @@ export interface CartLine {
  * a campaign can be attached to several. Adding a surface = adding a value here.
  */
 export type BannerPlacement =
-  | "home_hero" // the carousel under "Popular right now" on the food home
+  | "home_hero" // the food home carousel: in the themed top, or under "Popular right now" when no theme is on
   | "home_food"
   | "stores_top" // top of the Stores tab
   | "grocery_top"
@@ -555,6 +556,8 @@ export interface Banner {
   glyph?: string;
   /** Paid campaigns show "Sponsored · {sponsorName}". */
   sponsorName?: string;
+  /** How it is drawn inside a home theme; missing = the default. See lib/banner-styles.ts. */
+  style?: BannerStyle;
   targeting?: BannerTargeting;
   /** ISO timestamps; undefined = open-ended on that side. */
   startsAt?: string | null;

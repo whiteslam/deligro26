@@ -14,6 +14,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/async_view.dart';
 import '../../widgets/polling.dart';
 import '../../widgets/zone_picker.dart';
+import 'new_order_screen.dart';
 import 'order_detail_screen.dart';
 import 'order_filters_sheet.dart';
 import 'order_labels.dart';
@@ -163,6 +164,16 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
         backgroundColor: c.bg,
         actions: const [Padding(padding: EdgeInsets.only(right: 12), child: ZonePickerChip())],
       ),
+      floatingActionButton: (me?.can('manager.phone_orders') ?? false) && !me!.hasNoZones
+          ? FloatingActionButton.extended(
+              key: const Key('orders-new'),
+              onPressed: () => context.push(newOrderPath),
+              backgroundColor: c.accent,
+              foregroundColor: c.onAccent,
+              icon: const Icon(Icons.add_call),
+              label: const Text('New order', style: TextStyle(fontWeight: FontWeight.w800)),
+            )
+          : null,
       body: (me?.hasNoZones ?? false)
           ? const Padding(padding: EdgeInsets.all(16), child: NoZonesNotice())
           : LayoutBuilder(builder: (context, box) {
@@ -366,7 +377,8 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
         key: const Key('orders-list'),
         controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        // Room for the New order button under the last row.
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
         itemCount: data.items.length + (footer ? 1 : 0),
         separatorBuilder: (_, _) => const SizedBox(height: 10),
         itemBuilder: (context, i) {

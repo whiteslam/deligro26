@@ -268,6 +268,8 @@ const ROUTE_SWITCH: Record<string, string> = {
   "notifications/read/route.ts": "",
   "orders/[id]/actions/route.ts": "",
   "password/route.ts": "",
+  "phone-orders/lookup/route.ts": "manager.phone_orders",
+  "phone-orders/route.ts": "manager.phone_orders",
   "payments/requests/[id]/decide/route.ts": "manager.finance.view",
   "payments/requests/route.ts": "manager.finance.view",
   "products/[id]/actions/route.ts": "manager.products.view",

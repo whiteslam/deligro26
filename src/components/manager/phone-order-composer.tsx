@@ -321,7 +321,7 @@ export function PhoneOrderComposer({
           </p>
         ) : null}
 
-        {shop && !shop.open ? (
+        {shop && (!shop.open || menu?.open === false) ? (
           <Banner tone="red">
             {shop.name} is closed and cannot take this order. Offer the caller
             another kitchen.
@@ -515,6 +515,13 @@ function CallerMatch({ caller }: Readonly<{ caller: CallerLookup | null }>) {
   );
 }
 
+/** Why a dish can't be added, in the few words that fit under it. */
+const DISH_REFUSAL: Record<NonNullable<ShopMenu["items"][number]["refusal"]>, string> = {
+  needs_options: "Has sizes or add-ons — order it in the app",
+  item_not_now: "Not served at this time",
+  out_of_stock: "Out of stock",
+};
+
 /** The menu, filtered by the search box, each dish with its own stepper. */
 function MenuItems({
   visible,
@@ -554,12 +561,17 @@ function MenuItems({
             <p className="text-xs text-muted">
               {formatINR(item.price)} · {item.category}
             </p>
+            {item.refusal ? (
+              <p className="text-xs font-semibold text-ink">{DISH_REFUSAL[item.refusal]}</p>
+            ) : null}
           </div>
-          <Stepper
-            value={qty[item.id] ?? 0}
-            onChange={(n) => onQuantity(item.id, n)}
-            label={item.name}
-          />
+          {item.refusal ? null : (
+            <Stepper
+              value={qty[item.id] ?? 0}
+              onChange={(n) => onQuantity(item.id, n)}
+              label={item.name}
+            />
+          )}
         </li>
       ))}
     </ul>

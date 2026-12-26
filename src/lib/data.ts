@@ -487,6 +487,7 @@ export const USER = {
 export const BANNERS: Banner[] = [
   {
     id: "bn-grocery",
+    style: "arch",
     name: "Grocery launch",
     headline: "Groceries in minutes",
     description: "Fresh produce, daily staples & kirana — delivered to your door.",
@@ -504,6 +505,7 @@ export const BANNERS: Banner[] = [
   },
   {
     id: "bn-pickdrop",
+    style: "ticket",
     name: "Pick & Drop",
     headline: "Pick & Drop, anywhere",
     description: "Forgot something? Send a rider to pick up and drop across town.",
@@ -538,6 +540,7 @@ export const BANNERS: Banner[] = [
   },
   {
     id: "bn-monsoon",
+    style: "offer",
     name: "Monsoon festival offer",
     headline: "Monsoon feast · 40% OFF",
     description: "Rainy-day cravings sorted. Limited-time offers across kitchens.",
@@ -555,6 +558,7 @@ export const BANNERS: Banner[] = [
   },
   {
     id: "bn-sponsored-burger",
+    style: "plate",
     name: "Burger Republic (paid)",
     headline: "Burger Republic · 30% OFF today",
     description: "Flame-grilled smash burgers. Today only, free delivery over ₹299.",

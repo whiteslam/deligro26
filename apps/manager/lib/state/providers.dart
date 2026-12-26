@@ -13,11 +13,13 @@ import '../data/finance_repository.dart';
 import '../data/manager_repository.dart';
 import '../data/orders_repository.dart';
 import '../data/payments_repository.dart';
+import '../data/phone_orders_repository.dart';
 import '../data/products_repository.dart';
 import '../data/reports_repository.dart';
 import '../data/riders_repository.dart';
 import '../data/tickets_repository.dart';
 import '../data/vendors_repository.dart';
+import '../models/phone_order.dart';
 
 final supabaseProvider = Provider<SupabaseClient>((_) => Supabase.instance.client);
 
@@ -44,6 +46,12 @@ final managerRepoProvider = Provider((ref) => ManagerRepository(ref.watch(apiPro
 final ordersRepoProvider = Provider<OrdersRepository>((ref) => ApiOrdersRepository(ref.watch(apiProvider)));
 
 final liveRepoProvider = Provider<LiveRepository>((ref) => ApiLiveRepository(ref.watch(apiProvider)));
+
+/// Orders taken for a customer on the phone. Overridden with a fake in tests.
+final phoneOrdersRepoProvider = Provider<PhoneOrdersRepository>((ref) => ApiPhoneOrdersRepository(ref.watch(apiProvider)));
+
+/// The shops and the bill settings, read fresh each time the desk opens.
+final phoneDeskProvider = FutureProvider.autoDispose<PhoneDesk>((ref) => ref.read(phoneOrdersRepoProvider).desk());
 
 /// Vendors (§4), products (§12) and ticket threads. Overridden with fakes in tests.
 final vendorsRepoProvider = Provider<VendorsRepository>((ref) => ApiVendorsRepository(ref.watch(apiProvider)));

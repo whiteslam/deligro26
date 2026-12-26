@@ -8,17 +8,39 @@ import { getActiveOrdersForHome } from "@/lib/orders-ui";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { listAddresses } from "@/lib/data-access/addresses";
 import { customerFeatureOn } from "@/lib/features/guards.server";
+import { getProfile } from "@/lib/auth";
+import { activeThemeId, buildHomeTheme, isHomeThemeId, type HomeTheme } from "@/lib/themes/home-theme";
 import { ADDRESSES } from "@/lib/data";
 
 // Title and description come from the root layout; only the canonical is
 // page-specific, so `/?utm_…` and similar variants fold into one URL.
 export const metadata: Metadata = { alternates: { canonical: "/" } };
 
-export default async function HomePage() {
+/**
+ * Today's look. `?theme=newyear` shows a theme before its dates, to an admin only:
+ * a customer following such a link gets the normal page.
+ */
+async function resolveHomeTheme(preview: unknown): Promise<HomeTheme | null> {
+  const now = new Date();
+  if (isHomeThemeId(preview) && (await getProfile().catch(() => null))?.role === "admin") {
+    return buildHomeTheme(preview, now);
+  }
+  const [festival, everyday] = await Promise.all([
+    customerFeatureOn("customer.festival_themes"),
+    customerFeatureOn("customer.everyday_theme"),
+  ]);
+  const id = activeThemeId(now, { festival, everyday });
+  return id ? buildHomeTheme(id, now) : null;
+}
+
+export default async function HomePage({
+  searchParams,
+}: Readonly<{ searchParams: Promise<{ theme?: string | string[] }> }>) {
+  const { theme: preview } = await searchParams;
   // All independent — none of these depend on another's result — so they run
   // as one parallel batch instead of `listAddresses()` waiting behind it as a
   // separate round trip.
-  const [catalog, activeOrders, banners, categories, addrs] = await Promise.all([
+  const [catalog, activeOrders, banners, categories, addrs, theme] = await Promise.all([
     // RestaurantCard (the only thing this page renders restaurants through)
     // never reads menu data — see listRestaurantsFromDb's doc comment.
     listRestaurantsResult({ withMenu: false }),
@@ -31,6 +53,7 @@ export default async function HomePage() {
     isSupabaseConfigured
       ? customerFeatureOn("customer.saved_addresses").then((on) => (on ? listAddresses() : [])).catch(() => [])
       : Promise.resolve(ADDRESSES),
+    resolveHomeTheme(preview),
   ]);
 
   const def = addrs.find((a) => a.isDefault) ?? addrs[0];
@@ -64,6 +87,7 @@ export default async function HomePage() {
       // storefront says it couldn't load instead of describing the city.
       catalogFailed={!catalog.ok}
       rotationSeed={dailyRotationSeed()}
+      theme={theme}
     />
   );
 }
